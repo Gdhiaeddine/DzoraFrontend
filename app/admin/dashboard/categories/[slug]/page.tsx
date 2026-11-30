@@ -98,13 +98,15 @@ export default function CategoryDetailPage({ params }: PageProps) {
   // Calculation in simulator
   const simResult: CommissionCalculationResult = useMemo(() => {
     if (!category) {
+      const comm = Math.round((simPrice * 5) / 100)
       return {
-        sellingPriceDa: simPrice,
+        sellingPriceDa: simPrice + comm,
         ratePercent: 5.0,
         fixedFeeDa: 0,
         feeType: 'PERCENT',
-        commissionAmountDa: Math.round((simPrice * 5) / 100),
-        netSellerPayoutDa: Math.round(simPrice - (simPrice * 5) / 100),
+        commissionAmountDa: comm,
+        netSellerPayoutDa: simPrice,
+        finalClientPriceDa: simPrice + comm,
         ruleSource: 'CATEGORY',
         appliedRuleLabel: 'Taux standard',
         planApplied: simPlan,
@@ -543,21 +545,21 @@ export default function CategoryDetailPage({ params }: PageProps) {
                 </div>
 
                 <div className="flex items-center justify-between">
-                  <span className="text-[#4A5D58] font-medium">Commission Dzora :</span>
-                  <span className="font-extrabold text-amber-900">
-                    -{simResult.commissionAmountDa.toLocaleString()} DA
+                  <span className="text-[#4A5D58] font-medium">Commission Dzora (Ajoutée) :</span>
+                  <span className="font-extrabold text-emerald-800">
+                    +{simResult.commissionAmountDa.toLocaleString()} DA
                   </span>
                 </div>
 
                 <div className="p-3 bg-white rounded-xl border-2 border-[#006B55] shadow-xs flex items-center justify-between">
                   <div>
                     <span className="text-[10px] font-bold text-[#4A5D58] uppercase tracking-wider block">
-                      Net Vendeur
+                      Prix Client Final (TTC)
                     </span>
-                    <span className="text-[9px] text-[#71827D]">Montant reversé</span>
+                    <span className="text-[9px] text-[#71827D]">Net vendeur + commission</span>
                   </div>
                   <span className="text-base font-black text-[#006B55] font-display">
-                    {simResult.netSellerPayoutDa.toLocaleString()} DA
+                    {simResult.finalClientPriceDa.toLocaleString()} DA
                   </span>
                 </div>
 

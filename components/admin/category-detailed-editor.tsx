@@ -439,12 +439,13 @@ export function CategoryDetailedEditor({
 
     commDa = Math.max(0, commDa)
     return {
-      sellingPriceDa: simPrice,
+      sellingPriceDa: simPrice + commDa,
       ratePercent: rate,
       fixedFeeDa: fixedFee,
       feeType,
       commissionAmountDa: commDa,
-      netSellerPayoutDa: Math.max(0, simPrice - commDa),
+      netSellerPayoutDa: simPrice,
+      finalClientPriceDa: simPrice + commDa,
       ruleSource: targetSub ? 'SUBCATEGORY_TIER' : 'CATEGORY',
       appliedRuleLabel: label,
       planApplied: simPlan,
@@ -1079,7 +1080,7 @@ export function CategoryDetailedEditor({
                                   return (
                                     <div
                                       key={tier.id}
-                                      className="p-3.5 rounded-2xl border border-[#DCE8E3] bg-[#F7FAF9] space-y-3 sm:space-y-0 sm:grid sm:grid-cols-12 sm:gap-3 items-center"
+                                      className="p-3.5 rounded-2xl border border-[#DCE8E3] bg-[#F7FAF9] space-y-3 sm:space-y-0 sm:grid sm:grid-cols-12 sm:gap-3 items-end"
                                     >
                                       {/* Min Price */}
                                       <div className="sm:col-span-2">
@@ -1115,7 +1116,7 @@ export function CategoryDetailedEditor({
                                         <div className="relative">
                                           <input
                                             type="number"
-                                            placeholder="Illimité (au-delà)"
+                                            placeholder="Illimité"
                                             value={tier.maxPrice !== null ? tier.maxPrice : ''}
                                             onChange={(e) =>
                                               handleUpdateSubTier(
@@ -1135,147 +1136,39 @@ export function CategoryDetailedEditor({
                                         </div>
                                       </div>
 
-                                      {/* Commission Rate / Fixed Amount with % or DA Switcher */}
+                                      {/* Commission Rate / Fixed Amount on the EXACT same line */}
                                       <div className="sm:col-span-4">
-                                        <div className="flex items-center justify-between mb-1">
-                                          <label className="block text-[10px] font-bold text-[#60716F]">
-                                            {tierType === 'FIXED'
-                                              ? 'Montant fixe'
-                                              : tierType === 'HYBRID'
-                                              ? 'Mixte (% + DA)'
-                                              : 'Taux (%)'}
-                                          </label>
-                                          {/* Direct % / DA / Mixte switcher */}
-                                          <div className="inline-flex rounded-lg p-0.5 bg-[#E8F0ED] border border-[#CCE2DB]">
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                handleUpdateSubTier(subIdx, tierIdx, 'feeType', 'PERCENT')
-                                                if (!tier.ratePercent || tier.ratePercent === 0) {
-                                                  handleUpdateSubTier(subIdx, tierIdx, 'ratePercent', 3.5)
-                                                }
-                                              }}
-                                              className={`px-2 py-0.5 text-[10px] font-black rounded-md transition cursor-pointer ${
-                                                tierType === 'PERCENT'
-                                                  ? 'bg-[#006B55] text-white shadow-xs'
-                                                  : 'text-[#4A5D58] hover:text-[#006B55]'
-                                              }`}
-                                              title="Appliquer un pourcentage (%)"
-                                            >
-                                              % Taux
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                handleUpdateSubTier(subIdx, tierIdx, 'feeType', 'FIXED')
-                                                if (!tier.fixedFeeDa || tier.fixedFeeDa === 0) {
-                                                  handleUpdateSubTier(subIdx, tierIdx, 'fixedFeeDa', 100)
-                                                }
-                                              }}
-                                              className={`px-2 py-0.5 text-[10px] font-black rounded-md transition cursor-pointer ${
-                                                tierType === 'FIXED'
-                                                  ? 'bg-[#006B55] text-white shadow-xs'
-                                                  : 'text-[#4A5D58] hover:text-[#006B55]'
-                                              }`}
-                                              title="Appliquer un montant fixe en DA"
-                                            >
-                                              DA Fixe
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                handleUpdateSubTier(subIdx, tierIdx, 'feeType', 'HYBRID')
-                                                if (!tier.ratePercent || tier.ratePercent === 0) {
-                                                  handleUpdateSubTier(subIdx, tierIdx, 'ratePercent', 2.5)
-                                                }
-                                                if (!tier.fixedFeeDa || tier.fixedFeeDa === 0) {
-                                                  handleUpdateSubTier(subIdx, tierIdx, 'fixedFeeDa', 100)
-                                                }
-                                              }}
-                                              className={`px-1.5 py-0.5 text-[10px] font-black rounded-md transition cursor-pointer ${
-                                                tierType === 'HYBRID'
-                                                  ? 'bg-[#006B55] text-white shadow-xs'
-                                                  : 'text-[#4A5D58] hover:text-[#006B55]'
-                                              }`}
-                                              title="Mixte (% + DA fixe)"
-                                            >
-                                              Mixte
-                                            </button>
-                                          </div>
-                                        </div>
-
-                                        {/* Input field according to feeType */}
-                                        {tierType === 'PERCENT' && (
-                                          <div className="relative">
-                                            <input
-                                              type="number"
-                                              step="0.1"
-                                              min="0"
-                                              max="30"
-                                              value={tier.ratePercent}
-                                              onChange={(e) =>
-                                                handleUpdateSubTier(
-                                                  subIdx,
-                                                  tierIdx,
-                                                  'ratePercent',
-                                                  Number(e.target.value) || 0
-                                                )
+                                        <label className="block text-[10px] font-bold text-[#60716F] mb-1 truncate">
+                                          Commission ({tierType === 'PERCENT' ? 'Taux %' : tierType === 'FIXED' ? 'Montant fixe DA' : 'Mixte % + DA'})
+                                        </label>
+                                        <div className="flex items-center gap-1.5 h-9">
+                                          {/* Mode Selector */}
+                                          <select
+                                            value={tierType}
+                                            onChange={(e) => {
+                                              const newType = e.target.value as CommissionFeeType
+                                              handleUpdateSubTier(subIdx, tierIdx, 'feeType', newType)
+                                              if (newType === 'PERCENT' && (!tier.ratePercent || tier.ratePercent === 0)) {
+                                                handleUpdateSubTier(subIdx, tierIdx, 'ratePercent', 3.5)
                                               }
-                                              className="w-full h-9 pl-2.5 pr-8 rounded-xl border border-[#DCE8E3] bg-white text-xs font-black text-[#006B55] outline-none focus:border-[#006B55]"
-                                            />
-                                            <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-[#006B55]">
-                                              %
-                                            </span>
-                                          </div>
-                                        )}
+                                              if (newType === 'FIXED' && (!tier.fixedFeeDa || tier.fixedFeeDa === 0)) {
+                                                handleUpdateSubTier(subIdx, tierIdx, 'fixedFeeDa', 100)
+                                              }
+                                              if (newType === 'HYBRID') {
+                                                if (!tier.ratePercent || tier.ratePercent === 0) handleUpdateSubTier(subIdx, tierIdx, 'ratePercent', 2.5)
+                                                if (!tier.fixedFeeDa || tier.fixedFeeDa === 0) handleUpdateSubTier(subIdx, tierIdx, 'fixedFeeDa', 100)
+                                              }
+                                            }}
+                                            className="h-9 px-2 rounded-xl border border-[#CCE2DB] bg-[#E8F0ED] text-[11px] font-black text-[#006B55] outline-none cursor-pointer shrink-0 focus:border-[#006B55]"
+                                          >
+                                            <option value="PERCENT">% Taux</option>
+                                            <option value="FIXED">DA Fixe</option>
+                                            <option value="HYBRID">Mixte</option>
+                                          </select>
 
-                                        {tierType === 'FIXED' && (
-                                          <div className="space-y-1">
-                                            <div className="relative">
-                                              <input
-                                                type="number"
-                                                step="10"
-                                                min="0"
-                                                placeholder="100 ou 500"
-                                                value={tier.fixedFeeDa ?? 100}
-                                                onChange={(e) =>
-                                                  handleUpdateSubTier(
-                                                    subIdx,
-                                                    tierIdx,
-                                                    'fixedFeeDa',
-                                                    Number(e.target.value) || 0
-                                                  )
-                                                }
-                                                className="w-full h-9 pl-2.5 pr-9 rounded-xl border border-[#DCE8E3] bg-white text-xs font-black text-[#006B55] outline-none focus:border-[#006B55]"
-                                              />
-                                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-[#006B55]">
-                                                DA
-                                              </span>
-                                            </div>
-                                            <div className="flex items-center gap-1">
-                                              {[100, 250, 500].map((da) => (
-                                                <button
-                                                  key={da}
-                                                  type="button"
-                                                  onClick={() =>
-                                                    handleUpdateSubTier(subIdx, tierIdx, 'fixedFeeDa', da)
-                                                  }
-                                                  className={`px-1.5 py-0.5 rounded text-[9px] font-black border transition cursor-pointer ${
-                                                    tier.fixedFeeDa === da
-                                                      ? 'bg-[#006B55] text-white border-[#006B55]'
-                                                      : 'bg-white text-[#4A5D58] border-[#DCE8E3] hover:border-[#006B55]'
-                                                  }`}
-                                                >
-                                                  {da} DA
-                                                </button>
-                                              ))}
-                                            </div>
-                                          </div>
-                                        )}
-
-                                        {tierType === 'HYBRID' && (
-                                          <div className="grid grid-cols-2 gap-1.5">
-                                            <div className="relative">
+                                          {/* Input field according to feeType */}
+                                          {tierType === 'PERCENT' && (
+                                            <div className="relative flex-1">
                                               <input
                                                 type="number"
                                                 step="0.1"
@@ -1290,17 +1183,21 @@ export function CategoryDetailedEditor({
                                                     Number(e.target.value) || 0
                                                   )
                                                 }
-                                                className="w-full h-9 pl-2 pr-6 rounded-xl border border-[#DCE8E3] bg-white text-xs font-black text-[#006B55] outline-none focus:border-[#006B55]"
+                                                className="w-full h-9 pl-2.5 pr-7 rounded-xl border border-[#DCE8E3] bg-white text-xs font-black text-[#006B55] outline-none focus:border-[#006B55]"
                                               />
-                                              <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-[#006B55]">
+                                              <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-black text-[#006B55]">
                                                 %
                                               </span>
                                             </div>
-                                            <div className="relative">
+                                          )}
+
+                                          {tierType === 'FIXED' && (
+                                            <div className="relative flex-1">
                                               <input
                                                 type="number"
                                                 step="10"
                                                 min="0"
+                                                placeholder="100 ou 500"
                                                 value={tier.fixedFeeDa ?? 100}
                                                 onChange={(e) =>
                                                   handleUpdateSubTier(
@@ -1310,14 +1207,61 @@ export function CategoryDetailedEditor({
                                                     Number(e.target.value) || 0
                                                   )
                                                 }
-                                                className="w-full h-9 pl-2 pr-7 rounded-xl border border-[#DCE8E3] bg-white text-xs font-black text-[#006B55] outline-none focus:border-[#006B55]"
+                                                className="w-full h-9 pl-2.5 pr-8 rounded-xl border border-[#DCE8E3] bg-white text-xs font-black text-[#006B55] outline-none focus:border-[#006B55]"
                                               />
                                               <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-[#006B55]">
                                                 DA
                                               </span>
                                             </div>
-                                          </div>
-                                        )}
+                                          )}
+
+                                          {tierType === 'HYBRID' && (
+                                            <div className="flex items-center gap-1 flex-1">
+                                              <div className="relative flex-1">
+                                                <input
+                                                  type="number"
+                                                  step="0.1"
+                                                  min="0"
+                                                  max="30"
+                                                  value={tier.ratePercent}
+                                                  onChange={(e) =>
+                                                    handleUpdateSubTier(
+                                                      subIdx,
+                                                      tierIdx,
+                                                      'ratePercent',
+                                                      Number(e.target.value) || 0
+                                                    )
+                                                  }
+                                                  className="w-full h-9 pl-2 pr-5 rounded-xl border border-[#DCE8E3] bg-white text-xs font-black text-[#006B55] outline-none focus:border-[#006B55]"
+                                                />
+                                                <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[10px] font-black text-[#006B55]">
+                                                  %
+                                                </span>
+                                              </div>
+                                              <span className="text-[10px] font-bold text-[#60716F]">+</span>
+                                              <div className="relative flex-1">
+                                                <input
+                                                  type="number"
+                                                  step="10"
+                                                  min="0"
+                                                  value={tier.fixedFeeDa ?? 100}
+                                                  onChange={(e) =>
+                                                    handleUpdateSubTier(
+                                                      subIdx,
+                                                      tierIdx,
+                                                      'fixedFeeDa',
+                                                      Number(e.target.value) || 0
+                                                    )
+                                                  }
+                                                  className="w-full h-9 pl-2 pr-6 rounded-xl border border-[#DCE8E3] bg-white text-xs font-black text-[#006B55] outline-none focus:border-[#006B55]"
+                                                />
+                                                <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[10px] font-black text-[#006B55]">
+                                                  DA
+                                                </span>
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
                                       </div>
 
                                       {/* Label */}
@@ -1337,11 +1281,11 @@ export function CategoryDetailedEditor({
                                       </div>
 
                                       {/* Delete Tier */}
-                                      <div className="sm:col-span-1 flex justify-end pt-2 sm:pt-4">
+                                      <div className="sm:col-span-1 flex justify-center">
                                         <button
                                           type="button"
                                           onClick={() => handleRemoveSubTier(subIdx, tierIdx)}
-                                          className="p-2 rounded-xl text-red-600 hover:bg-red-50 hover:text-red-700 transition cursor-pointer"
+                                          className="h-9 w-9 rounded-xl flex items-center justify-center text-red-600 hover:bg-red-50 hover:text-red-700 transition cursor-pointer border border-[#DCE8E3] bg-white hover:border-red-200"
                                           title="Supprimer ce palier"
                                         >
                                           <Trash2 size={15} />

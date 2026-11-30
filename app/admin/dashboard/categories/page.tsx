@@ -1404,17 +1404,17 @@ export default function AdminCategoriesPage() {
                 <div className="flex items-center gap-4 text-xs shrink-0">
                   <div className="text-right">
                     <span className="text-[10px] text-[#71827D] block">Commission Dzora</span>
-                    <span className="text-sm font-extrabold text-[#D97706]">
-                      - {formatPrice(simCalculationResult.commissionAmountDa)}
+                    <span className="text-sm font-extrabold text-emerald-700">
+                      + {formatPrice(simCalculationResult.commissionAmountDa)}
                     </span>
                   </div>
 
                   <div className="h-8 w-px bg-[#EAF0ED]" />
 
                   <div className="text-right">
-                    <span className="text-[10px] text-[#71827D] block">Net versé au vendeur</span>
+                    <span className="text-[10px] text-[#71827D] block">Prix Client Final</span>
                     <span className="text-base font-black text-[#006B55]">
-                      = {formatPrice(simCalculationResult.netSellerPayoutDa)}
+                      = {formatPrice(simCalculationResult.finalClientPriceDa)}
                     </span>
                   </div>
                 </div>

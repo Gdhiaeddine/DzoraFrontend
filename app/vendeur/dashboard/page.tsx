@@ -53,9 +53,13 @@ import {
   Inbox,
 } from 'lucide-react'
 import { useAuth } from '@/lib/auth-context'
-import { api } from '@/lib/api'
+import { api, type SellerSubscriptionDetails } from '@/lib/api'
 import { DZORA_PRODUCTS, type CatalogProduct } from '@/lib/products-data'
 import { getClientOrders, type ClientOrder } from '@/lib/client-account'
+import {
+  sellerProductsService,
+  sellerProductToCatalogProduct,
+} from '@/lib/seller-products-service'
 
 /* -------------------------------------------------------------------------- */
 /*                                Types & Models                              */
@@ -169,16 +173,20 @@ function SellerDashboardContent() {
     setStoreProductsCount(storeProducts.length)
   }, [storeProducts, setStoreProductsCount])
 
-  // Fetch real seller profile and status from backend
+  // Real subscription details from API
+  const [subscriptionDetails, setSubscriptionDetails] = useState<SellerSubscriptionDetails | null>(null)
+
+  // Fetch real seller profile, status and subscription from backend
   useEffect(() => {
     let isMounted = true
     setIsLoading(true)
 
     const fetchBackendData = async () => {
       try {
-        const [statusRes, profileRes] = await Promise.allSettled([
+        const [statusRes, profileRes, subRes] = await Promise.allSettled([
           api.seller.getStatus(),
           api.seller.getProfile(),
+          api.seller.getSubscription(),
         ])
 
         if (!isMounted) return
@@ -189,10 +197,12 @@ function SellerDashboardContent() {
         if (profileRes.status === 'fulfilled' && profileRes.value) {
           setSellerProfile(profileRes.value)
         }
+        if (subRes.status === 'fulfilled' && subRes.value) {
+          setSubscriptionDetails(subRes.value)
+        }
       } catch {
         // Fallback or unauthenticated
       } finally {
-        // Slight delay to ensure smooth skeleton transition
         setTimeout(() => {
           if (isMounted) setIsLoading(false)
         }, 350)
@@ -201,8 +211,17 @@ function SellerDashboardContent() {
 
     fetchBackendData()
 
+    const onSubUpdated = () => {
+      api.seller.getSubscription().then((sub) => {
+        if (sub && isMounted) setSubscriptionDetails(sub)
+      }).catch(() => {})
+    }
+
+    window.addEventListener('dzora-seller-subscription-updated', onSubUpdated)
+
     return () => {
       isMounted = false
+      window.removeEventListener('dzora-seller-subscription-updated', onSubUpdated)
     }
   }, [user?.id])
 
@@ -230,46 +249,76 @@ function SellerDashboardContent() {
   const isPendingReview =
     sellerStatus?.status === 'PENDING' || sellerStatus?.status === 'UNDER_REVIEW'
 
-  // Load Real Products for this seller from Catalog + Local Vendor Storage
+  // Dynamic Subscription Calculations
+  const planId = subscriptionDetails?.subscription?.planId || 'TRIAL'
+  const isFreePlan =
+    planId === 'TRIAL' ||
+    planId === 'FREE' ||
+    subscriptionDetails?.plan?.priceDa === 0 ||
+    !subscriptionDetails?.subscription?.planId
+  const planName = isFreePlan ? 'Gratuit' : (subscriptionDetails?.plan?.name || 'Gratuit')
+  const planBadgeText = isFreePlan ? 'GRATUIT ACTIF' : `${(subscriptionDetails?.plan?.name || 'PRO').toUpperCase()} ACTIF`
+  const planPriceFormatted = isFreePlan
+    ? '0 DA'
+    : `${(subscriptionDetails?.plan?.priceDa || 0).toLocaleString('fr-DZ')} DA`
+  const maxProducts = subscriptionDetails?.quotas?.productsMax ?? (isFreePlan ? 5 : 50)
+  const maxProductsDisplay = maxProducts === -1 ? 'Illimité' : String(maxProducts)
+  const maxOrders = subscriptionDetails?.quotas?.ordersMax ?? (isFreePlan ? 20 : 100)
+  const maxOrdersDisplay = maxOrders === -1 ? 'Illimité' : String(maxOrders)
+  const remainingDays = subscriptionDetails?.quotas?.remainingDays ?? 14
+  const renewalDateStr = subscriptionDetails?.subscription?.renewalDate
+    ? new Date(subscriptionDetails.subscription.renewalDate).toLocaleDateString('fr-FR', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      })
+    : `${remainingDays} jours restants`
+  const commissionPercent = subscriptionDetails?.plan?.commissionRate
+    ? Math.round(subscriptionDetails.plan.commissionRate * 100)
+    : (isFreePlan ? 8 : 4)
+
+  const productsQuotaPercent = Math.min(
+    100,
+    maxProducts === -1
+      ? 8
+      : Math.round((storeProducts.length / Math.max(1, maxProducts)) * 100)
+  )
+
+  const ordersQuotaPercent = Math.min(
+    100,
+    maxOrders === -1
+      ? 12
+      : Math.round((ordersList.length / Math.max(1, maxOrders)) * 100)
+  )
+
+  // Load Real Products for this seller from unified seller service
   useEffect(() => {
-    if (typeof window === 'undefined') return
+    let isMounted = true
 
-    const storeNameNorm = storeDisplayName.toLowerCase().trim()
-    const slugNorm = storeSlug.toLowerCase().trim()
-
-    // 1. Check vendor-created products in localStorage
-    const savedProductsKey = `dzora_seller_products_${storeSlug}`
-    let customProducts: CatalogProduct[] = []
-    try {
-      const stored = localStorage.getItem(savedProductsKey)
-      if (stored) {
-        customProducts = JSON.parse(stored)
-      }
-    } catch {
-      customProducts = []
-    }
-
-    // 2. Filter official platform catalog products matching this vendor
-    const catalogMatches = DZORA_PRODUCTS.filter((p) => {
-      const pStore = p.store.toLowerCase().trim()
-      const pSlug = pStore.replace(/[^a-z0-9]+/g, '-')
-      return (
-        pStore === storeNameNorm ||
-        pSlug === slugNorm ||
-        (slugNorm && pSlug.includes(slugNorm)) ||
-        (storeNameNorm && pStore.includes(storeNameNorm))
-      )
-    })
-
-    // Combine custom and catalog products (no duplicates)
-    const combined = [...customProducts]
-    for (const catProd of catalogMatches) {
-      if (!combined.some((p) => p.id === catProd.id)) {
-        combined.push(catProd)
+    const loadRealProducts = async () => {
+      try {
+        const prods = await sellerProductsService.getProducts(storeDisplayName, storeSlug)
+        if (!isMounted) return
+        setStoreProducts(prods.map(sellerProductToCatalogProduct))
+      } catch (err) {
+        console.warn('Error loading seller dashboard products:', err)
       }
     }
 
-    setStoreProducts(combined)
+    loadRealProducts()
+
+    const onProductsUpdated = () => {
+      loadRealProducts()
+    }
+
+    window.addEventListener('dzora-seller-products-updated', onProductsUpdated)
+    window.addEventListener('storage', onProductsUpdated)
+
+    return () => {
+      isMounted = false
+      window.removeEventListener('dzora-seller-products-updated', onProductsUpdated)
+      window.removeEventListener('storage', onProductsUpdated)
+    }
   }, [storeDisplayName, storeSlug])
 
   // Load Real Orders from Client Checkout & Local Orders Store
@@ -689,14 +738,13 @@ function SellerDashboardContent() {
                 </div>
 
                 <div className="flex items-center gap-2.5 flex-wrap">
-                  <button
-                    type="button"
-                    onClick={() => setActiveItem('commandes')}
+                  <Link
+                    href="/vendeur/commandes"
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-[#006B55] bg-[#E7F2EF] px-3.5 py-2 rounded-xl border border-[#BBDDD4] hover:bg-[#d5eae4] transition shadow-xs cursor-pointer"
                   >
                     <ShoppingCart size={14} />
                     <span>Gérer les commandes ({ordersList.length})</span>
-                  </button>
+                  </Link>
 
                   <Link
                     href="/vendeur/produits/new"
@@ -707,6 +755,63 @@ function SellerDashboardContent() {
                   </Link>
                 </div>
               </div>
+
+              {/* Free Plan Upgrade Recommendation Banner */}
+              {isFreePlan && (
+                <div className="relative overflow-hidden rounded-2xl border border-[#BBDDD4] bg-gradient-to-br from-[#E7F2EF] via-white to-[#F4FAF7] p-4.5 sm:p-5 shadow-[0_1px_3px_rgba(16,42,42,0.04)] transition hover:border-[#008F72]/50">
+                  <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                    <div className="flex items-start gap-3.5">
+                      <div className="grid size-11 place-items-center rounded-xl bg-[#006B55] text-white shadow-xs shrink-0 mt-0.5">
+                        <Sparkles size={20} className="text-emerald-200" />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-200/80 px-2 py-0.5 text-[11px] font-extrabold text-amber-900">
+                            Formule Gratuite ({storeProducts.length} / {maxProductsDisplay} produits)
+                          </span>
+                          <span className="text-xs font-semibold text-[#60716F]">
+                            Passez à la vitesse supérieure
+                          </span>
+                        </div>
+                        <h2 className="font-display text-base sm:text-lg font-extrabold tracking-[-0.02em] text-[#102A2A]">
+                          Débloquez tout le potentiel de votre boutique avec l’Abonnement Pro
+                        </h2>
+                        <p className="text-xs sm:text-sm text-[#4A5D58] max-w-3xl leading-relaxed">
+                          Votre forfait actuel est limité à <strong>{maxProductsDisplay} produits</strong> et <strong>{maxOrdersDisplay} commandes</strong>. Passez à la formule Pro pour publier jusqu’à <strong>250 produits</strong>, réduire vos commissions à <strong>4%</strong> (au lieu de {commissionPercent}%) et booster votre visibilité sur Dzora.
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs text-[#006B55] font-semibold">
+                          <span className="inline-flex items-center gap-1">
+                            <Check size={13} className="stroke-[3]" /> Jusqu’à 250 produits
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Check size={13} className="stroke-[3]" /> Commission réduite à 4%
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Check size={13} className="stroke-[3]" /> 500 commandes / mois
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Check size={13} className="stroke-[3]" /> Badge Vendeur Pro vérifié
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end gap-2 shrink-0">
+                      <Link
+                        href="/vendeur/abonnement"
+                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#006B55] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-xs hover:bg-[#005544] transition-all cursor-pointer w-full sm:w-auto"
+                      >
+                        <Sparkles size={14} className="text-emerald-200" />
+                        <span>Passer à l’offre Pro</span>
+                        <ArrowRight size={14} />
+                      </Link>
+                      <span className="text-[11px] font-medium text-[#71827D]">
+                        Dès 1 500 DA / mois · Sans engagement
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* -------------------------------------------------------------- */}
               {/* KPI Cards (4 Full Width Adaptive Columns - Strictly Real Data) */}
@@ -774,19 +879,19 @@ function SellerDashboardContent() {
                   <div className="mt-4">
                     <p className="font-display text-2xl font-extrabold tracking-tight text-[#102A2A] sm:text-3xl">
                       {storeProducts.length}{' '}
-                      <span className="text-base font-bold text-[#889B95]">/ 500</span>
+                      <span className="text-base font-bold text-[#889B95]">/ {maxProductsDisplay}</span>
                     </p>
                     <div className="mt-3">
                       <div className="h-2 w-full overflow-hidden rounded-full bg-[#E5EEEB]">
                         <div
                           className="h-full rounded-full bg-[#006B55] transition-all duration-500"
                           style={{
-                            width: `${Math.min(100, Math.max(storeProducts.length > 0 ? 5 : 0, (storeProducts.length / 500) * 100))}%`,
+                            width: `${Math.min(100, Math.max(storeProducts.length > 0 ? 5 : 0, productsQuotaPercent))}%`,
                           }}
                         />
                       </div>
                       <p className="mt-1.5 text-[11px] font-medium text-[#71827D]">
-                        Quota forfait PRO utilisé à {Math.round((storeProducts.length / 500) * 100)}%
+                        Quota forfait {planName} utilisé à {productsQuotaPercent}%
                       </p>
                     </div>
                   </div>
@@ -987,18 +1092,26 @@ function SellerDashboardContent() {
                       <h2 className="font-display text-base font-extrabold text-[#102A2A]">
                         Votre abonnement
                       </h2>
-                      <span className="rounded-full border border-[#CCE2DB] bg-[#E7F2EF] px-2.5 py-0.5 text-xs font-extrabold tracking-wider text-[#006B55]">
-                        PRO ACTIF
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-extrabold tracking-wider ${
+                        isFreePlan
+                          ? 'border border-[#CCE2DB] bg-[#E7F2EF] text-[#006B55]'
+                          : planId === 'BUSINESS'
+                          ? 'border border-purple-200 bg-purple-100 text-purple-800'
+                          : 'border border-[#CCE2DB] bg-[#E7F2EF] text-[#006B55]'
+                      }`}>
+                        {planBadgeText}
                       </span>
                     </div>
 
                     <div className="mt-4">
                       <p className="font-display text-2xl font-extrabold tracking-tight text-[#102A2A]">
-                        3 500 DA <span className="text-sm font-semibold text-[#60716F]">/ mois</span>
+                        {planPriceFormatted} <span className="text-sm font-semibold text-[#60716F]">/ mois</span>
                       </p>
                       <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-[#60716F]">
                         <Clock size={13} className="text-[#006B55]" />
-                        Prochain renouvellement · 04 novembre 2026
+                        {isFreePlan
+                          ? `${remainingDays} jours restants · Expire le ${renewalDateStr}`
+                          : `Prochain renouvellement · ${renewalDateStr}`}
                       </p>
                     </div>
 
@@ -1007,13 +1120,13 @@ function SellerDashboardContent() {
                       <div>
                         <div className="flex justify-between text-xs font-bold text-[#102A2A]">
                           <span>Produits référencés</span>
-                          <span className="text-[#006B55]">{storeProducts.length} / 500</span>
+                          <span className="text-[#006B55]">{storeProducts.length} / {maxProductsDisplay}</span>
                         </div>
                         <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[#E5EEEB]">
                           <div
                             className="h-full rounded-full bg-[#006B55]"
                             style={{
-                              width: `${Math.min(100, Math.max(storeProducts.length > 0 ? 4 : 0, (storeProducts.length / 500) * 100))}%`,
+                              width: `${Math.min(100, Math.max(storeProducts.length > 0 ? 4 : 0, productsQuotaPercent))}%`,
                             }}
                           />
                         </div>
@@ -1022,13 +1135,13 @@ function SellerDashboardContent() {
                       <div>
                         <div className="flex justify-between text-xs font-bold text-[#102A2A]">
                           <span>Commandes traitées ce mois</span>
-                          <span className="text-[#006B55]">{ordersList.length} / 500</span>
+                          <span className="text-[#006B55]">{ordersList.length} / {maxOrdersDisplay}</span>
                         </div>
                         <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-[#E5EEEB]">
                           <div
                             className="h-full rounded-full bg-[#006B55]"
                             style={{
-                              width: `${Math.min(100, Math.max(ordersList.length > 0 ? 3 : 0, (ordersList.length / 500) * 100))}%`,
+                              width: `${Math.min(100, Math.max(ordersList.length > 0 ? 3 : 0, ordersQuotaPercent))}%`,
                             }}
                           />
                         </div>
@@ -1042,7 +1155,7 @@ function SellerDashboardContent() {
                         href="/vendeur/abonnement"
                         className="font-bold text-[#006B55] hover:text-[#008F72] hover:underline cursor-pointer"
                       >
-                        Changer de plan
+                        {isFreePlan ? 'Passer à la formule Pro' : 'Changer de plan'}
                       </Link>
                       <Link
                         href="/vendeur/abonnement#factures"
@@ -1053,7 +1166,9 @@ function SellerDashboardContent() {
                     </div>
 
                     <p className="mt-3 text-[11px] leading-4 text-[#889B95]">
-                      Inclus : Vitrine personnalisée, commissions réduites à 7%, intégration Yalidine & support prioritaire.
+                      {isFreePlan
+                        ? `Formule gratuite active : ${commissionPercent}% de commission, support standard, statistiques en direct et vitrine officielle Dzora.`
+                        : `Inclus : Vitrine personnalisée, commissions à ${commissionPercent}%, intégration Yalidine & support prioritaire.`}
                     </p>
                   </div>
                 </div>
@@ -1188,17 +1303,13 @@ function SellerDashboardContent() {
                     <span className="text-[#71827D]">
                       Cliquez sur une commande pour afficher les détails ou changer son statut.
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveItem('commandes')
-                        showToast('Gestion des commandes ouverte')
-                      }}
+                    <Link
+                      href="/vendeur/commandes"
                       className="inline-flex items-center gap-1.5 font-bold text-[#006B55] hover:text-[#008F72] hover:underline"
                     >
                       Voir toutes les commandes
                       <ArrowRight size={13} />
-                    </button>
+                    </Link>
                   </div>
                 </div>
 

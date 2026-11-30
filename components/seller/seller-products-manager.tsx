@@ -31,6 +31,7 @@ import {
   Check,
   X,
   Package,
+  Video,
 } from 'lucide-react'
 import {
   sellerProductsService,
@@ -87,6 +88,16 @@ export function SellerProductsManager({ storeName, storeSlug }: SellerProductsMa
 
   useEffect(() => {
     loadData()
+
+    const onUpdate = () => {
+      loadData()
+    }
+    window.addEventListener('dzora-seller-products-updated', onUpdate)
+    window.addEventListener('storage', onUpdate)
+    return () => {
+      window.removeEventListener('dzora-seller-products-updated', onUpdate)
+      window.removeEventListener('storage', onUpdate)
+    }
   }, [loadData])
 
   // Count metrics
@@ -613,6 +624,14 @@ export function SellerProductsManager({ storeName, storeSlug }: SellerProductsMa
                               <Package size={18} />
                             </div>
                           )}
+                          {p.video && (
+                            <span
+                              className="absolute bottom-0.5 right-0.5 p-0.5 rounded bg-black/75 text-white shadow-xs"
+                              title="Vidéo de présentation incluse"
+                            >
+                              <Video size={10} />
+                            </span>
+                          )}
                         </div>
                         <div className="min-w-0 max-w-xs">
                           <p className="font-extrabold text-xs text-[#102A2A] truncate">
@@ -760,6 +779,15 @@ export function SellerProductsManager({ storeName, storeSlug }: SellerProductsMa
                   {p.brand && (
                     <span className="absolute bottom-2.5 left-2.5 rounded-md bg-white/90 backdrop-blur-xs px-2 py-0.5 text-[10px] font-bold text-[#102A2A] shadow-xs">
                       {p.brand}
+                    </span>
+                  )}
+                  {p.video && (
+                    <span
+                      className="absolute bottom-2.5 right-2.5 rounded-md bg-black/75 backdrop-blur-xs px-1.5 py-0.5 text-[9.5px] font-bold text-white shadow-xs flex items-center gap-1"
+                      title="Vidéo de présentation incluse"
+                    >
+                      <Video size={11} />
+                      <span>Vidéo</span>
                     </span>
                   )}
                 </div>

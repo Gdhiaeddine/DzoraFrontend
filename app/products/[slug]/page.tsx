@@ -4,6 +4,7 @@ import { useState, useMemo, useEffect } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import {
+  AlertCircle,
   ArrowRight,
   BadgeCheck,
   Check,
@@ -272,11 +273,13 @@ export default function ProductDetailPage() {
   const decodedSlug = decodeURIComponent(rawSlug).toLowerCase().trim()
 
   const [dynamicProduct, setDynamicProduct] = useState<ProductDetailData | null>(null)
+  const [dynamicProductStatus, setDynamicProductStatus] = useState<string | null>(null)
 
   useEffect(() => {
     if (!decodedSlug) return
     sellerProductsService.getProductBySlug(decodedSlug).then((sp) => {
       if (sp) {
+        setDynamicProductStatus(sp.status)
         const cleanPriceStr = sp.price.toLocaleString('fr-FR').replace(/\s/g, ' ')
         const cleanOldStr = sp.compareAtPrice ? sp.compareAtPrice.toLocaleString('fr-FR').replace(/\s/g, ' ') : ''
         const disc = sp.compareAtPrice && sp.compareAtPrice > sp.price
@@ -366,6 +369,7 @@ export default function ProductDetailPage() {
   }, [productData])
 
   const currentVariant = productData.variants[variantKey] || Object.values(productData.variants)[0]
+  const isModerationPending = Boolean(dynamicProductStatus && dynamicProductStatus !== 'APPROVED')
 
   const notify = (message: string) => {
     setStatus(message)
@@ -373,6 +377,11 @@ export default function ProductDetailPage() {
   }
 
   const addToCart = (count = quantity) => {
+    if (isModerationPending) {
+      notify("Cet article est en cours de modération et n'est pas encore disponible à la vente.")
+      return
+    }
+
     const cleanPrice = Number(currentVariant.price.replace(/[^0-9.]/g, '')) || 0
     const cleanOld = currentVariant.old ? Number(currentVariant.old.replace(/[^0-9.]/g, '')) : undefined
 
@@ -396,6 +405,10 @@ export default function ProductDetailPage() {
   }
 
   const handleBuyNow = () => {
+    if (isModerationPending) {
+      notify("Cet article est en cours de modération et n'est pas encore disponible à la vente.")
+      return
+    }
     addToCart(quantity)
     router.push('/panier')
   }
@@ -478,6 +491,17 @@ export default function ProductDetailPage() {
 
           {/* Product Details & Purchase Controls */}
           <div>
+            {isModerationPending && (
+              <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50/90 p-3.5 text-xs text-amber-900 shadow-xs flex items-start gap-2.5">
+                <AlertCircle className="size-4 shrink-0 text-amber-600 mt-0.5" />
+                <div>
+                  <p className="font-bold text-amber-800">Article en attente de modération</p>
+                  <p className="mt-0.5 text-amber-700 leading-relaxed">
+                    Cet article a été soumis par le vendeur mais n'a pas encore été approuvé par l'administration Dzora. Il n'est pas encore ouvert à l'achat public.
+                  </p>
+                </div>
+              </div>
+            )}
             <div className="flex items-center justify-between">
               <span className="rounded-full bg-[#EAF8F2] px-2.5 py-1 text-[11px] font-bold text-[#08785F]">
                 {productData.category}
@@ -607,9 +631,12 @@ export default function ProductDetailPage() {
               <div className="flex gap-2.5 pt-2">
                 <button
                   type="button"
+                  disabled={isModerationPending}
                   onClick={() => addToCart()}
                   className={`flex h-12 flex-1 items-center justify-center gap-2 rounded-xl text-sm font-bold transition-all duration-200 cursor-pointer ${
-                    added
+                    isModerationPending
+                      ? 'border border-gray-300 bg-gray-100 text-gray-400 cursor-not-allowed opacity-60'
+                      : added
                       ? 'bg-[#006B55] text-white shadow-md scale-[1.01]'
                       : 'border-2 border-[#006B55] text-[#006B55] hover:bg-[#EAF8F2] active:scale-[0.98]'
                   }`}
@@ -622,15 +649,20 @@ export default function ProductDetailPage() {
                   ) : (
                     <>
                       <ShoppingCart size={18} />
-                      <span>Ajouter au panier</span>
+                      <span>{isModerationPending ? 'En cours de modération' : 'Ajouter au panier'}</span>
                     </>
                   )}
                 </button>
 
                 <button
                   type="button"
+                  disabled={isModerationPending}
                   onClick={handleBuyNow}
-                  className="flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-[#006B55] text-sm font-bold text-white transition-all hover:bg-[#008F72] active:scale-[0.98] shadow-sm cursor-pointer"
+                  className={`flex h-12 flex-1 items-center justify-center gap-2 rounded-xl text-sm font-bold transition-all shadow-sm ${
+                    isModerationPending
+                      ? 'bg-gray-200 text-gray-400 cursor-not-allowed opacity-60'
+                      : 'bg-[#006B55] text-white hover:bg-[#008F72] active:scale-[0.98] cursor-pointer'
+                  }`}
                 >
                   <span>Acheter maintenant</span>
                   <ArrowRight size={17} />

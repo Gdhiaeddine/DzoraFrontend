@@ -88,11 +88,7 @@ function ProductsPageContent() {
   const fetchApproved = useCallback(async () => {
     try {
       const approved = await sellerProductsService.getAllApprovedProducts()
-      if (approved && approved.length > 0) {
-        setApprovedProducts(approved.map(sellerProductToCatalogProduct))
-      } else {
-        setApprovedProducts(DZORA_PRODUCTS)
-      }
+      setApprovedProducts((approved || []).map(sellerProductToCatalogProduct))
     } catch {
       setApprovedProducts(DZORA_PRODUCTS)
     } finally {
@@ -109,14 +105,16 @@ function ProductsPageContent() {
 
     window.addEventListener('storage', handleStorageChange)
     window.addEventListener('focus', handleStorageChange)
+    window.addEventListener('dzora-seller-products-updated', handleStorageChange)
     return () => {
       window.removeEventListener('storage', handleStorageChange)
       window.removeEventListener('focus', handleStorageChange)
+      window.removeEventListener('dzora-seller-products-updated', handleStorageChange)
     }
   }, [fetchApproved])
 
   const activeProducts = useMemo(() => {
-    if (hasLoadedApproved && approvedProducts.length > 0) {
+    if (hasLoadedApproved) {
       return approvedProducts
     }
     return DZORA_PRODUCTS

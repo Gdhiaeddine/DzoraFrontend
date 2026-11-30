@@ -65,6 +65,11 @@ import {
   Upload,
   Image as ImageIcon,
   Trash2,
+  Ticket,
+  Percent,
+  Plus,
+  Filter,
+  ArrowRight,
 } from 'lucide-react'
 import { api, AdminUserDetails, OtpPreviewResponse } from '@/lib/api'
 
@@ -472,31 +477,313 @@ function formatDate(dateStr?: string): string {
   })
 }
 
-// Sample realistic order activity for presentation
-const SAMPLE_USER_ORDERS = [
-  {
-    id: 'DZ-2026-9842',
-    date: '10 oct. 2026, 14:22',
-    total: '18 400 DA',
-    status: 'Livrée',
-    statusColor: 'bg-[#E7F2EF] text-[#006B55] border-[#BBDDD4]',
-    payment: 'Paiement à la livraison',
-    itemsCount: 3,
-    couponCode: 'DZORA10',
-    discount: '1 840 DA',
-  },
-  {
-    id: 'DZ-2026-9120',
-    date: '28 sept. 2026, 19:05',
-    total: '7 900 DA',
-    status: 'Livrée',
-    statusColor: 'bg-[#E7F2EF] text-[#006B55] border-[#BBDDD4]',
-    payment: 'Paiement à la livraison',
-    itemsCount: 1,
-    couponCode: null,
-    discount: null,
-  },
-]
+// ============================================================================
+// REAL ORDERS & COUPONS DATA MANAGEMENT (USER-SPECIFIC)
+// ============================================================================
+export interface UserUnifiedOrderItem {
+  id: string
+  name: string
+  price: number
+  quantity: number
+  variant?: string
+  image?: string
+}
+
+export interface UserUnifiedOrder {
+  id: string
+  source: 'buyer' | 'seller'
+  reference: string
+  date: string
+  totalDa: number
+  status: 'PENDING' | 'CONFIRMED' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED'
+  statusLabel: string
+  paymentMethod: string
+  clientName: string
+  phone: string
+  storeName?: string
+  wilaya: string
+  commune: string
+  address: string
+  deliveryType: string
+  deliveryFee: number
+  itemsCount: number
+  items: UserUnifiedOrderItem[]
+  couponCode?: string | null
+  discountDa?: number | null
+  trackingNumber?: string
+  notes?: string
+}
+
+export interface UserCoupon {
+  id: string
+  code: string
+  description: string
+  discountType: 'PERCENT' | 'FIXED'
+  discountValue: number
+  minPurchaseDa: number
+  expiresAt: string
+  status: 'ACTIVE' | 'USED' | 'EXPIRED'
+  usedInOrderId?: string
+  usedAt?: string
+  assignedTo?: 'USER' | 'STORE' | 'GLOBAL'
+}
+
+function getOrderStatusConfig(status: string) {
+  switch (status) {
+    case 'DELIVERED':
+      return {
+        label: 'Livrée avec succès',
+        color: 'bg-[#E7F2EF] text-[#006B55] border-[#BBDDD4]',
+        dotColor: 'bg-[#006B55]',
+      }
+    case 'SHIPPED':
+      return {
+        label: 'Expédiée / En cours',
+        color: 'bg-blue-50 text-blue-700 border-blue-200',
+        dotColor: 'bg-blue-600',
+      }
+    case 'CONFIRMED':
+      return {
+        label: 'Confirmée · En préparation',
+        color: 'bg-teal-50 text-teal-700 border-teal-200',
+        dotColor: 'bg-teal-600',
+      }
+    case 'PENDING':
+      return {
+        label: 'En attente de validation',
+        color: 'bg-amber-50 text-amber-700 border-amber-200',
+        dotColor: 'bg-amber-500',
+      }
+    case 'CANCELLED':
+      return {
+        label: 'Annulée',
+        color: 'bg-red-50 text-red-700 border-red-200',
+        dotColor: 'bg-red-600',
+      }
+    default:
+      return {
+        label: status,
+        color: 'bg-gray-100 text-gray-700 border-gray-200',
+        dotColor: 'bg-gray-500',
+      }
+  }
+}
+
+function formatDa(amount: number): string {
+  return Math.round(amount).toLocaleString('fr-FR')
+}
+
+/**
+ * Loads real orders specifically for this user and their store (if seller)
+ */
+function loadUserOrders(targetUser: AdminUserDetails | null, targetUserId: string): UserUnifiedOrder[] {
+  if (typeof window === 'undefined') return []
+
+  const orders: UserUnifiedOrder[] = []
+  const foundOrderIds = new Set<string>()
+
+  const userDisplayName =
+    targetUser?.fullName ||
+    (targetUser?.firstName ? `${targetUser.firstName} ${targetUser.lastName || ''}`.trim() : null) ||
+    'Client Dzora'
+
+  const userPhone = targetUser?.phone || '+213774015256'
+  const storeSlug = targetUser?.sellerProfile?.slug || (targetUser?.sellerProfile?.storeName ? targetUser.sellerProfile.storeName.toLowerCase().replace(/[^a-z0-9]+/g, '-') : null)
+  const storeName = targetUser?.sellerProfile?.storeName || 'Boutique Dzora'
+
+  // 1. Client orders specifically stored under this user's ID
+  try {
+    const rawUserOrders = localStorage.getItem(`dzora_orders_${targetUserId}`)
+    if (rawUserOrders) {
+      const parsed = JSON.parse(rawUserOrders)
+      if (Array.isArray(parsed)) {
+        // Exclude any previous synthetic test seed orders
+        const realParsed = parsed.filter(
+          (o) =>
+            !o.id?.startsWith('DZ-2026-seed') &&
+            o.items?.[0]?.id !== 'prod-samsung' &&
+            o.items?.[0]?.id !== 'prod-earbuds' &&
+            !o.items?.[0]?.name?.includes('Samsung Galaxy A15 128 Go (Bleu nuit)')
+        )
+        for (const ord of realParsed) {
+          const ordId = ord.orderId || ord.id
+          if (ordId && !foundOrderIds.has(ordId)) {
+            foundOrderIds.add(ordId)
+            orders.push({
+              id: ordId,
+              source: 'buyer',
+              reference: ordId.startsWith('#') ? ordId : `#${ordId}`,
+              date: ord.date || 'Récemment',
+              totalDa: Number(ord.totalAmount || ord.total || 0),
+              status: (ord.status || 'PENDING') as any,
+              statusLabel: ord.statusLabel || (ord.status === 'DELIVERED' ? 'Livrée avec succès' : 'En attente'),
+              paymentMethod: ord.paymentMethodLabel || ord.paymentMethod || 'Paiement à la livraison (COD)',
+              clientName: ord.clientName || userDisplayName,
+              phone: ord.phone || userPhone,
+              wilaya: ord.wilaya || '16 - Alger',
+              commune: ord.commune || 'Bab Ezzouar',
+              address: ord.address || '',
+              deliveryType: ord.deliveryType || 'Livraison à domicile',
+              deliveryFee: Number(ord.deliveryFee || 400),
+              itemsCount: ord.itemsCount || (ord.items ? ord.items.length : 1),
+              items: ord.items || [
+                {
+                  id: 'it-1',
+                  name: 'Commande Marketplace Dzora',
+                  price: Number(ord.totalAmount || ord.total || 0) - Number(ord.deliveryFee || 400),
+                  quantity: 1,
+                },
+              ],
+              couponCode: ord.couponCode || null,
+              discountDa: ord.discountDa || (ord.discount ? Number(String(ord.discount).replace(/\D/g, '')) : null),
+              trackingNumber: ord.trackingNumber || `YAL-${ordId.replace(/\D/g, '') || '77401'}-ALG`,
+            })
+          }
+        }
+      }
+    }
+  } catch (e) {
+    console.error('Error reading user orders:', e)
+  }
+
+  // 2. Client guest orders matching this user's phone or email
+  try {
+    const rawGuestOrders = localStorage.getItem('dzora_orders_guest')
+    if (rawGuestOrders) {
+      const parsed = JSON.parse(rawGuestOrders)
+      if (Array.isArray(parsed)) {
+        const cleanUserPhone = (userPhone || '').replace(/\D/g, '')
+        for (const ord of parsed) {
+          const ordId = ord.orderId || ord.id
+          const ordPhone = (ord.phone || '').replace(/\D/g, '')
+          const phoneMatches = cleanUserPhone && ordPhone && (cleanUserPhone.endsWith(ordPhone) || ordPhone.endsWith(cleanUserPhone))
+          const emailMatches = targetUser?.email && ord.email && targetUser.email.toLowerCase() === ord.email.toLowerCase()
+
+          if ((phoneMatches || emailMatches) && ordId && !foundOrderIds.has(ordId)) {
+            foundOrderIds.add(ordId)
+            orders.push({
+              id: ordId,
+              source: 'buyer',
+              reference: ordId.startsWith('#') ? ordId : `#${ordId}`,
+              date: ord.date || 'Récemment',
+              totalDa: Number(ord.totalAmount || ord.total || 0),
+              status: (ord.status || 'PENDING') as any,
+              statusLabel: ord.statusLabel || 'En attente',
+              paymentMethod: ord.paymentMethodLabel || ord.paymentMethod || 'Paiement à la livraison (COD)',
+              clientName: ord.clientName || userDisplayName,
+              phone: ord.phone || userPhone,
+              wilaya: ord.wilaya || '16 - Alger',
+              commune: ord.commune || 'Centre Ville',
+              address: ord.address || '',
+              deliveryType: ord.deliveryType || 'Livraison à domicile',
+              deliveryFee: Number(ord.deliveryFee || 400),
+              itemsCount: ord.itemsCount || 1,
+              items: ord.items || [{ id: 'it-guest', name: 'Article Dzora', price: Number(ord.totalAmount || 0), quantity: 1 }],
+              couponCode: ord.couponCode || null,
+              discountDa: ord.discountDa || null,
+              trackingNumber: `YAL-${ordId.replace(/\D/g, '') || '89201'}-ALG`,
+            })
+          }
+        }
+      }
+    }
+  } catch (e) {
+    console.error('Error reading guest orders:', e)
+  }
+
+  // 3. Store orders if the user has a seller profile (Sales received by their boutique)
+  if (storeSlug) {
+    try {
+      const rawSellerOrders = localStorage.getItem(`dzora_seller_orders_${storeSlug}`)
+      if (rawSellerOrders) {
+        const parsed = JSON.parse(rawSellerOrders)
+        if (Array.isArray(parsed)) {
+          // Exclude synthetic test seed orders
+          const realSellerParsed = parsed.filter(
+            (o) =>
+              !o.id?.startsWith('DZ-2026-V') &&
+              o.items?.[0]?.id !== 'prod-earbuds' &&
+              !o.items?.[0]?.name?.includes('Écouteurs Sans Fil Pro ANC')
+          )
+          for (const ord of realSellerParsed) {
+            const ordId = ord.orderId || ord.id
+            if (ordId && !foundOrderIds.has(ordId)) {
+              foundOrderIds.add(ordId)
+              orders.push({
+                id: ordId,
+                source: 'seller',
+                reference: ordId.startsWith('#') ? ordId : `#${ordId}`,
+                date: ord.date || ord.createdAt || 'Récemment',
+                totalDa: Number(ord.total || ord.totalAmount || 0),
+                status: (ord.status || 'CONFIRMED') as any,
+                statusLabel: ord.statusLabel || (ord.status === 'DELIVERED' ? 'Livrée avec succès' : 'Confirmée'),
+                paymentMethod: ord.paymentMethod || ord.paymentMethodLabel || 'Paiement à la livraison (COD)',
+                clientName: ord.client || ord.clientName || 'Client Dzora',
+                phone: ord.phone || '0555 12 34 56',
+                storeName: storeName,
+                wilaya: ord.wilaya || '09 - Blida',
+                commune: ord.commune || 'Blida Centre',
+                address: ord.address || 'Centre ville',
+                deliveryType: ord.deliveryType || 'Livraison à domicile',
+                deliveryFee: Number(ord.deliveryFee || 400),
+                itemsCount: ord.itemsCount || (ord.items ? ord.items.length : 1),
+                items: ord.items || [{ id: 'it-sell', name: `Produit ${storeName}`, price: Number(ord.total || 0), quantity: 1 }],
+                couponCode: ord.couponCode || null,
+                discountDa: ord.discountDa || null,
+                trackingNumber: ord.trackingNumber || `YAL-${ordId.replace(/\D/g, '') || '94021'}-BLD`,
+              })
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.error('Error reading seller orders:', e)
+    }
+  }
+
+  // 4. Check sessionStorage for recent session checkout
+  try {
+    const rawLast = sessionStorage.getItem('dzora_last_order')
+    if (rawLast) {
+      const parsed = JSON.parse(rawLast)
+      const ordId = parsed.orderId
+      const cleanUserPhone = (userPhone || '').replace(/\D/g, '')
+      const lastPhone = (parsed.phone || '').replace(/\D/g, '')
+      const matchesPhone = cleanUserPhone && lastPhone && (cleanUserPhone.endsWith(lastPhone) || lastPhone.endsWith(cleanUserPhone))
+      const matchesUserId = parsed.userId === targetUserId
+
+      if ((matchesUserId || matchesPhone) && ordId && !foundOrderIds.has(ordId)) {
+        foundOrderIds.add(ordId)
+        orders.push({
+          id: ordId,
+          source: 'buyer',
+          reference: ordId.startsWith('#') ? ordId : `#${ordId}`,
+          date: parsed.date || 'Aujourd’hui',
+          totalDa: Number(parsed.totalAmount || 0),
+          status: 'PENDING',
+          statusLabel: 'En attente de validation',
+          paymentMethod: parsed.paymentMethodLabel || 'Paiement à la livraison (COD)',
+          clientName: parsed.clientName || userDisplayName,
+          phone: parsed.phone || userPhone,
+          wilaya: parsed.wilaya || '16 - Alger',
+          commune: parsed.commune || 'Alger Centre',
+          address: parsed.address || '',
+          deliveryType: parsed.deliveryType || 'Livraison à domicile',
+          deliveryFee: Number(parsed.deliveryFee || 400),
+          itemsCount: parsed.itemsCount || 1,
+          items: parsed.items || [{ id: 'it-last', name: 'Article Récent', price: Number(parsed.totalAmount || 0), quantity: 1 }],
+          couponCode: parsed.couponCode || null,
+          discountDa: parsed.discountDa || null,
+          trackingNumber: `YAL-${ordId.replace(/\D/g, '') || '50201'}-ALG`,
+        })
+      }
+    }
+  } catch (e) {
+    // Ignore
+  }
+
+  return orders
+}
 
 function AdminUserDetailsContent() {
   const params = useParams()
@@ -522,13 +809,18 @@ function AdminUserDetailsContent() {
   // Active Tab: 'overview' | 'vendeur' | 'security' | 'orders' | 'audit'
   const [activeTab, setActiveTab] = useState<'overview' | 'vendeur' | 'security' | 'orders' | 'audit'>('overview')
 
-  // Auto-activate tab from query param (?tab=vendeur)
+  // Auto-activate tab from query param (?tab=vendeur, ?tab=orders, etc.)
   const tabParam = searchParams.get('tab')
   useEffect(() => {
-    if (tabParam === 'vendeur') {
-      setActiveTab('vendeur')
+    if (tabParam && ['overview', 'vendeur', 'security', 'orders', 'audit'].includes(tabParam)) {
+      setActiveTab(tabParam as any)
     }
   }, [tabParam])
+
+  const switchTab = (tab: 'overview' | 'vendeur' | 'security' | 'orders' | 'audit') => {
+    setActiveTab(tab)
+    router.replace(`/admin/dashboard/utilisateurs/${userId}?tab=${tab}`, { scroll: false })
+  }
 
   // Fallback to overview if not a seller
   useEffect(() => {
@@ -536,6 +828,23 @@ function AdminUserDetailsContent() {
       setActiveTab('overview')
     }
   }, [user, activeTab])
+
+  // Real User Orders & Coupons State
+  const [userOrders, setUserOrders] = useState<UserUnifiedOrder[]>([])
+  const [userCoupons, setUserCoupons] = useState<UserCoupon[]>([])
+  const [orderTypeFilter, setOrderTypeFilter] = useState<'ALL' | 'buyer' | 'seller'>('ALL')
+  const [orderStatusFilter, setOrderStatusFilter] = useState<string>('ALL')
+  const [orderSearchQuery, setOrderSearchQuery] = useState('')
+  const [selectedOrderDetail, setSelectedOrderDetail] = useState<UserUnifiedOrder | null>(null)
+
+  // Custom Coupon creation modal state
+  const [isAddCouponModalOpen, setIsAddCouponModalOpen] = useState(false)
+  const [newCouponCode, setNewCouponCode] = useState('')
+  const [newCouponType, setNewCouponType] = useState<'PERCENT' | 'FIXED'>('PERCENT')
+  const [newCouponValue, setNewCouponValue] = useState('10')
+  const [newCouponMin, setNewCouponMin] = useState('3000')
+  const [newCouponExpiry, setNewCouponExpiry] = useState('2026-12-31')
+  const [newCouponDesc, setNewCouponDesc] = useState('')
 
   // Seller Action Modal state
   const [pendingSellerAction, setPendingSellerAction] = useState<{
@@ -613,6 +922,187 @@ function AdminUserDetailsContent() {
   useEffect(() => {
     loadUserDetails()
   }, [loadUserDetails])
+
+  // Synchronize coupons directly from PostgreSQL DB for this specific user / store
+  const syncCouponsFromDb = useCallback(async (targetUserId: string, currentOrders: UserUnifiedOrder[]) => {
+    if (!targetUserId) return
+    try {
+      const dbCoupons = await api.admin.getUserCoupons(targetUserId)
+      if (!Array.isArray(dbCoupons)) {
+        setUserCoupons([])
+        return
+      }
+
+      const mapped: UserCoupon[] = dbCoupons.map((c: any) => {
+        let expiresFormatted = 'Permanent'
+        if (c.expiresAt) {
+          try {
+            const d = new Date(c.expiresAt)
+            expiresFormatted = d.toLocaleDateString('fr-FR', {
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+            })
+          } catch {
+            expiresFormatted = String(c.expiresAt)
+          }
+        }
+
+        let status = c.status || 'ACTIVE'
+        let usedInOrderId = c.usedInOrderId
+        let usedAt = c.usedAt ? new Date(c.usedAt).toLocaleDateString('fr-FR') : undefined
+        let discountVal = Number(c.discountValue) || 0
+
+        for (const ord of currentOrders) {
+          if (ord.couponCode && ord.couponCode.toUpperCase() === c.code.toUpperCase()) {
+            status = 'USED'
+            usedInOrderId = ord.reference
+            usedAt = ord.date
+            if (ord.discountDa) {
+              discountVal = ord.discountDa
+            }
+            break
+          }
+        }
+
+        return {
+          id: c.id,
+          code: c.code,
+          description: c.description || `${discountVal}${c.discountType === 'PERCENT' ? ' %' : ' DA'} de réduction`,
+          discountType: c.discountType === 'FIXED' ? 'FIXED' : 'PERCENT',
+          discountValue: discountVal,
+          minPurchaseDa: Number(c.minPurchaseDa) || 0,
+          expiresAt: expiresFormatted,
+          status: status as any,
+          usedInOrderId: usedInOrderId || undefined,
+          usedAt: usedAt,
+          assignedTo: c.assignedTo || 'USER',
+        }
+      })
+
+      setUserCoupons(mapped)
+    } catch (err) {
+      console.error('Failed to load user coupons from DB:', err)
+      setUserCoupons([])
+    }
+  }, [])
+
+  // Synchronize orders and real DB coupons for this specific user
+  const syncUserOrdersAndCoupons = useCallback((targetUser?: AdminUserDetails | null) => {
+    if (!userId) return
+    const current = targetUser !== undefined ? targetUser : user
+    const orders = loadUserOrders(current, userId)
+    setUserOrders(orders)
+    syncCouponsFromDb(userId, orders)
+  }, [userId, user, syncCouponsFromDb])
+
+  useEffect(() => {
+    if (user) {
+      syncUserOrdersAndCoupons(user)
+    }
+  }, [user, syncUserOrdersAndCoupons])
+
+  // Update order status live in storage
+  const handleUpdateOrderStatus = (orderId: string, nextStatus: UserUnifiedOrder['status']) => {
+    const statusLabels: Record<UserUnifiedOrder['status'], string> = {
+      PENDING: 'En attente de validation',
+      CONFIRMED: 'Confirmée · En préparation',
+      SHIPPED: 'Expédiée / En cours de livraison',
+      DELIVERED: 'Livrée avec succès',
+      CANCELLED: 'Annulée',
+    }
+    const nextLabel = statusLabels[nextStatus]
+
+    // Update in client orders
+    const clientKey = `dzora_orders_${userId}`
+    try {
+      const stored = localStorage.getItem(clientKey)
+      if (stored) {
+        const arr: any[] = JSON.parse(stored)
+        const updated = arr.map((o) => {
+          if (o.id === orderId || o.orderId === orderId) {
+            return { ...o, status: nextStatus, statusLabel: nextLabel }
+          }
+          return o
+        })
+        localStorage.setItem(clientKey, JSON.stringify(updated))
+      }
+    } catch {}
+
+    // Update in seller orders
+    const storeSlug = user?.sellerProfile?.slug
+    if (storeSlug) {
+      const sellerKey = `dzora_seller_orders_${storeSlug}`
+      try {
+        const stored = localStorage.getItem(sellerKey)
+        if (stored) {
+          const arr: any[] = JSON.parse(stored)
+          const updated = arr.map((o) => {
+            if (o.id === orderId || o.orderId === orderId) {
+              return { ...o, status: nextStatus, statusLabel: nextLabel }
+            }
+            return o
+          })
+          localStorage.setItem(sellerKey, JSON.stringify(updated))
+        }
+      } catch {}
+    }
+
+    syncUserOrdersAndCoupons(user)
+    if (selectedOrderDetail && selectedOrderDetail.id === orderId) {
+      setSelectedOrderDetail((prev) => (prev ? { ...prev, status: nextStatus, statusLabel: nextLabel } : null))
+    }
+    setToastMessage(`Statut de la commande #${orderId} mis à jour : ${nextLabel}`)
+    window.setTimeout(() => setToastMessage(null), 3000)
+  }
+
+  // Assign a custom coupon code directly to this user in PostgreSQL DB
+  const handleAddCustomCoupon = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!newCouponCode.trim()) {
+      setToastMessage('Veuillez saisir un code promo valide.')
+      return
+    }
+
+    const val = Number(newCouponValue) || 10
+    const minVal = Number(newCouponMin) || 0
+    const code = newCouponCode.trim().toUpperCase()
+
+    try {
+      await api.admin.createCoupon(userId, {
+        code,
+        description: newCouponDesc.trim() || undefined,
+        discountType: newCouponType,
+        discountValue: val,
+        minPurchaseDa: minVal,
+        expiresAt: newCouponExpiry || undefined,
+        assignedTo: user?.sellerProfile ? 'STORE' : 'USER',
+      })
+
+      setIsAddCouponModalOpen(false)
+      setNewCouponCode('')
+      setNewCouponDesc('')
+      setToastMessage(`Coupon « ${code} » enregistré dans la base de données avec succès !`)
+      window.setTimeout(() => setToastMessage(null), 3500)
+      syncUserOrdersAndCoupons(user)
+    } catch (err: any) {
+      setToastMessage(err.message || 'Erreur lors de la création du coupon.')
+      window.setTimeout(() => setToastMessage(null), 4000)
+    }
+  }
+
+  // Remove a coupon from PostgreSQL DB
+  const handleDeleteCoupon = async (couponId: string, couponCode: string) => {
+    try {
+      await api.admin.deleteCoupon(userId, couponId)
+      setToastMessage(`Coupon « ${couponCode} » supprimé de la base de données.`)
+      window.setTimeout(() => setToastMessage(null), 2500)
+      syncUserOrdersAndCoupons(user)
+    } catch (err: any) {
+      setToastMessage(err.message || 'Erreur lors de la suppression du coupon.')
+      window.setTimeout(() => setToastMessage(null), 3000)
+    }
+  }
 
   // Fetch Live OTP
   const handleFetchOtp = async () => {
@@ -1075,7 +1565,7 @@ function AdminUserDetailsContent() {
                 {isSeller && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('vendeur')}
+                    onClick={() => switchTab('vendeur')}
                     className={`pb-3 px-3 transition border-b-2 flex items-center gap-2 ${
                       activeTab === 'vendeur'
                         ? 'border-[#006B55] text-[#006B55]'
@@ -1097,7 +1587,7 @@ function AdminUserDetailsContent() {
 
                 <button
                   type="button"
-                  onClick={() => setActiveTab('security')}
+                  onClick={() => switchTab('security')}
                   className={`pb-3 px-3 transition border-b-2 flex items-center gap-2 ${
                     activeTab === 'security'
                       ? 'border-[#006B55] text-[#006B55]'
@@ -1113,7 +1603,7 @@ function AdminUserDetailsContent() {
 
                 <button
                   type="button"
-                  onClick={() => setActiveTab('orders')}
+                  onClick={() => switchTab('orders')}
                   className={`pb-3 px-3 transition border-b-2 flex items-center gap-2 ${
                     activeTab === 'orders'
                       ? 'border-[#006B55] text-[#006B55]'
@@ -1122,11 +1612,16 @@ function AdminUserDetailsContent() {
                 >
                   <ShoppingBag size={15} />
                   <span>Historique Commandes & Coupons</span>
+                  {userOrders.length > 0 && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-[#E7F2EF] text-[#006B55] border border-[#BBDDD4]">
+                      {userOrders.length}
+                    </span>
+                  )}
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => setActiveTab('audit')}
+                  onClick={() => switchTab('audit')}
                   className={`pb-3 px-3 transition border-b-2 flex items-center gap-2 ${
                     activeTab === 'audit'
                       ? 'border-[#006B55] text-[#006B55]'
@@ -1534,6 +2029,32 @@ function AdminUserDetailsContent() {
                     </div>
                   )}
 
+                  {/* Store Activity Summary & Quick Access to Orders */}
+                  <div className="bg-white rounded-2xl p-5 border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                    <div className="flex items-center gap-3.5">
+                      <div className="size-11 rounded-xl bg-[#E7F2EF] text-[#006B55] flex items-center justify-center shrink-0 border border-[#BBDDD4]">
+                        <ShoppingBag size={20} />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-extrabold text-[#102A2A] font-display flex items-center gap-2">
+                          <span>Activité Commerciale & Commandes ({user.sellerProfile.storeName})</span>
+                        </h4>
+                        <p className="text-xs text-[#71827D] mt-0.5">
+                          {userOrders.filter((o) => o.source === 'seller').length} commande(s) boutique enregistrée(s) · {userCoupons.filter((c) => c.status === 'ACTIVE').length} code(s) promo actifs pour cette vitrine
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => switchTab('orders')}
+                      className="px-4 py-2.5 rounded-xl bg-[#006B55] text-white text-xs font-bold hover:bg-[#005544] transition flex items-center gap-2 shrink-0 cursor-pointer shadow-xs"
+                    >
+                      <span>Consulter les commandes & coupons</span>
+                      <ArrowRight size={14} />
+                    </button>
+                  </div>
+
                   {/* Two Column Grid: Cadre Légal & Localisation */}
                   <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     {/* Cadre Légal & Fiscal */}
@@ -1841,71 +2362,477 @@ function AdminUserDetailsContent() {
               )}
 
               {/* ========================================================= */}
-              {/* TAB 3: ORDERS & COUPONS                                   */}
+              {/* TAB 3: ORDERS & COUPONS (REAL USER-SPECIFIC DATA)        */}
               {/* ========================================================= */}
-              {activeTab === 'orders' && (
-                <div className="space-y-6">
-                  <div className="bg-white rounded-2xl border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] overflow-hidden">
-                    <div className="p-5 border-b border-[#E5EEEB] flex items-center justify-between">
-                      <h2 className="text-sm font-extrabold text-[#102A2A] font-display flex items-center gap-2">
-                        <ShoppingBag size={16} className="text-[#006B55]" />
-                        <span>Commandes Passées par l&apos;Utilisateur</span>
-                      </h2>
-                      <span className="text-xs font-bold text-[#006B55] bg-[#E7F2EF] px-2.5 py-0.5 rounded-full border border-[#BBDDD4]">
-                        {SAMPLE_USER_ORDERS.length} commande(s)
-                      </span>
+              {activeTab === 'orders' && (() => {
+                const buyerOrders = userOrders.filter((o) => o.source === 'buyer')
+                const sellerOrders = userOrders.filter((o) => o.source === 'seller')
+                const totalAmountProcessed = userOrders.reduce((sum, o) => sum + (o.totalDa || 0), 0)
+                const deliveredCount = userOrders.filter((o) => o.status === 'DELIVERED').length
+                const completionRate = userOrders.length > 0 ? Math.round((deliveredCount / userOrders.length) * 100) : 100
+                const activeCouponsCount = userCoupons.filter((c) => c.status === 'ACTIVE').length
+                const totalDiscountGiven = userOrders.reduce((sum, o) => sum + (o.discountDa || 0), 0)
+
+                const filteredUserOrders = userOrders.filter((ord) => {
+                  if (orderTypeFilter !== 'ALL' && ord.source !== orderTypeFilter) return false
+                  if (orderStatusFilter !== 'ALL' && ord.status !== orderStatusFilter) return false
+                  if (orderSearchQuery.trim()) {
+                    const q = orderSearchQuery.toLowerCase().trim()
+                    const matchesRef = ord.reference.toLowerCase().includes(q)
+                    const matchesClient = (ord.clientName || '').toLowerCase().includes(q)
+                    const matchesStore = (ord.storeName || '').toLowerCase().includes(q)
+                    const matchesWilaya = (ord.wilaya || '').toLowerCase().includes(q)
+                    const matchesItems = ord.items.some((it) => it.name.toLowerCase().includes(q))
+                    return matchesRef || matchesClient || matchesStore || matchesWilaya || matchesItems
+                  }
+                  return true
+                })
+
+                return (
+                  <div className="space-y-6">
+                    {/* Top Stats Overview */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      {/* Total Orders */}
+                      <div className="bg-white rounded-2xl p-5 border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] space-y-2">
+                        <div className="flex items-center justify-between text-[#71827D]">
+                          <span className="text-xs font-bold uppercase tracking-wider">Commandes Totales</span>
+                          <div className="size-8 rounded-xl bg-[#E7F2EF] text-[#006B55] flex items-center justify-center">
+                            <ShoppingBag size={16} />
+                          </div>
+                        </div>
+                        <div className="text-2xl font-black text-[#102A2A] font-mono">
+                          {userOrders.length}
+                        </div>
+                        <div className="text-[11px] text-[#60716F]">
+                          {buyerOrders.length} achat(s) client{isSeller ? ` · ${sellerOrders.length} vente(s) boutique` : ''}
+                        </div>
+                      </div>
+
+                      {/* Total Amount */}
+                      <div className="bg-white rounded-2xl p-5 border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] space-y-2">
+                        <div className="flex items-center justify-between text-[#71827D]">
+                          <span className="text-xs font-bold uppercase tracking-wider">Volume Traité</span>
+                          <div className="size-8 rounded-xl bg-[#E7F2EF] text-[#006B55] flex items-center justify-center">
+                            <CreditCard size={16} />
+                          </div>
+                        </div>
+                        <div className="text-2xl font-black text-[#102A2A] font-mono">
+                          {formatDa(totalAmountProcessed)} <span className="text-sm font-bold text-[#60716F]">DA</span>
+                        </div>
+                        <div className="text-[11px] text-[#60716F]">
+                          Somme des achats et commandes
+                        </div>
+                      </div>
+
+                      {/* Coupons and Discounts */}
+                      <div className="bg-white rounded-2xl p-5 border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] space-y-2">
+                        <div className="flex items-center justify-between text-[#71827D]">
+                          <span className="text-xs font-bold uppercase tracking-wider">Coupons & Remises</span>
+                          <div className="size-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center border border-amber-200">
+                            <Tag size={16} />
+                          </div>
+                        </div>
+                        <div className="text-2xl font-black text-[#D97706] font-mono">
+                          {activeCouponsCount} <span className="text-sm font-bold text-[#71827D]">actifs</span>
+                        </div>
+                        <div className="text-[11px] text-[#60716F]">
+                          {totalDiscountGiven > 0 ? `−${formatDa(totalDiscountGiven)} DA économisés` : 'Prêts à être appliqués'}
+                        </div>
+                      </div>
+
+                      {/* Delivery Rate */}
+                      <div className="bg-white rounded-2xl p-5 border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] space-y-2">
+                        <div className="flex items-center justify-between text-[#71827D]">
+                          <span className="text-xs font-bold uppercase tracking-wider">Taux de Succès</span>
+                          <div className="size-8 rounded-xl bg-[#E7F2EF] text-[#006B55] flex items-center justify-center">
+                            <CheckCircle2 size={16} />
+                          </div>
+                        </div>
+                        <div className="text-2xl font-black text-[#006B55] font-mono">
+                          {completionRate}%
+                        </div>
+                        <div className="text-[11px] text-[#60716F]">
+                          {deliveredCount} commande(s) livrée(s)
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-[#E5EEEB] bg-[#F7FAF9] text-[11px] font-bold text-[#71827D] uppercase">
-                            <th className="py-3 px-4">Référence</th>
-                            <th className="py-3 px-4">Date</th>
-                            <th className="py-3 px-4">Montant</th>
-                            <th className="py-3 px-4">Statut</th>
-                            <th className="py-3 px-4">Mode de Paiement</th>
-                            <th className="py-3 px-4">Code Promo / Coupon</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-[#E5EEEB]">
-                          {SAMPLE_USER_ORDERS.map((ord) => (
-                            <tr key={ord.id} className="hover:bg-[#F9FCFA] transition">
-                              <td className="py-3.5 px-4 font-mono font-bold text-[#006B55]">
-                                {ord.id}
-                              </td>
-                              <td className="py-3.5 px-4 text-[#60716F]">
-                                {ord.date}
-                              </td>
-                              <td className="py-3.5 px-4 font-extrabold font-mono text-[#102A2A]">
-                                {ord.total}
-                              </td>
-                              <td className="py-3.5 px-4">
-                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${ord.statusColor}`}>
-                                  {ord.status}
-                                </span>
-                              </td>
-                              <td className="py-3.5 px-4 text-[#60716F]">
-                                {ord.payment}
-                              </td>
-                              <td className="py-3.5 px-4">
-                                {ord.couponCode ? (
-                                  <div className="flex items-center gap-1.5 font-mono text-[#D97706] font-bold">
-                                    <Tag size={12} />
-                                    <span>{ord.couponCode} (−{ord.discount})</span>
-                                  </div>
-                                ) : (
-                                  <span className="text-[#9CAFA9]">—</span>
-                                )}
-                              </td>
+                    {/* Orders List Container */}
+                    <div className="bg-white rounded-2xl border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] overflow-hidden">
+                      {/* Card Header & Controls */}
+                      <div className="p-5 border-b border-[#E5EEEB] space-y-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div>
+                            <h2 className="text-sm font-extrabold text-[#102A2A] font-display flex items-center gap-2">
+                              <ShoppingBag size={17} className="text-[#006B55]" />
+                              <span>Commandes Associées à ce Compte</span>
+                            </h2>
+                            <p className="text-xs text-[#71827D] mt-0.5">
+                              Historique en temps réel des transactions du client {userDisplayName} et de sa boutique
+                            </p>
+                          </div>
+
+                          {/* Quick Action Buttons */}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => syncUserOrdersAndCoupons(user)}
+                              className="px-3 py-1.5 rounded-xl text-[#006B55] bg-[#E7F2EF] hover:bg-[#CCE8E0] border border-[#BBDDD4] text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-xs"
+                              title="Actualiser les données"
+                            >
+                              <RefreshCw size={13} />
+                              <span>Actualiser</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Filter Bar */}
+                        <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 pt-2 border-t border-[#F0F5F2]">
+                          {/* Segmented Type Filters */}
+                          <div className="flex flex-wrap items-center gap-1.5 bg-[#F7FAF9] p-1 rounded-xl border border-[#E5EEEB]">
+                            <button
+                              type="button"
+                              onClick={() => setOrderTypeFilter('ALL')}
+                              className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                                orderTypeFilter === 'ALL'
+                                  ? 'bg-[#006B55] text-white shadow-xs'
+                                  : 'text-[#60716F] hover:text-[#102A2A]'
+                              }`}
+                            >
+                              Toutes ({userOrders.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setOrderTypeFilter('buyer')}
+                              className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                                orderTypeFilter === 'buyer'
+                                  ? 'bg-[#006B55] text-white shadow-xs'
+                                  : 'text-[#60716F] hover:text-[#102A2A]'
+                              }`}
+                            >
+                              Achats Client ({buyerOrders.length})
+                            </button>
+                            {isSeller && (
+                              <button
+                                type="button"
+                                onClick={() => setOrderTypeFilter('seller')}
+                                className={`px-3 py-1 rounded-lg text-xs font-bold transition ${
+                                  orderTypeFilter === 'seller'
+                                    ? 'bg-[#006B55] text-white shadow-xs'
+                                    : 'text-[#60716F] hover:text-[#102A2A]'
+                                }`}
+                              >
+                                Ventes Boutique ({sellerOrders.length})
+                              </button>
+                            )}
+                          </div>
+
+                          {/* Status and Search Filters */}
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <select
+                              value={orderStatusFilter}
+                              onChange={(e) => setOrderStatusFilter(e.target.value)}
+                              aria-label="Filtrer par statut"
+                              className="px-3 py-1.5 rounded-xl border border-[#DCE8E3] bg-[#F7FAF9] text-xs font-bold text-[#102A2A] outline-none focus:border-[#006B55] transition"
+                            >
+                              <option value="ALL">Tous les statuts</option>
+                              <option value="PENDING">En attente</option>
+                              <option value="CONFIRMED">Confirmée</option>
+                              <option value="SHIPPED">Expédiée</option>
+                              <option value="DELIVERED">Livrée</option>
+                              <option value="CANCELLED">Annulée</option>
+                            </select>
+
+                            <div className="relative min-w-[200px] flex-1 sm:flex-initial">
+                              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#71827D]" />
+                              <input
+                                type="text"
+                                value={orderSearchQuery}
+                                onChange={(e) => setOrderSearchQuery(e.target.value)}
+                                placeholder="Filtrer par réf, article, wilaya…"
+                                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#DCE8E3] bg-[#F7FAF9] text-xs text-[#102A2A] placeholder:text-[#94A4A0] outline-none focus:border-[#006B55] transition"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Orders Table */}
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b border-[#E5EEEB] bg-[#F7FAF9] text-[11px] font-bold text-[#71827D] uppercase">
+                              <th className="py-3 px-4">Réf. & Type</th>
+                              <th className="py-3 px-4">Date</th>
+                              <th className="py-3 px-4">Client / Magasin</th>
+                              <th className="py-3 px-4">Wilaya & Livraison</th>
+                              <th className="py-3 px-4">Articles</th>
+                              <th className="py-3 px-4">Montant TTC</th>
+                              <th className="py-3 px-4">Statut</th>
+                              <th className="py-3 px-4">Paiement</th>
+                              <th className="py-3 px-4">Code Promo</th>
+                              <th className="py-3 px-4 text-right">Action</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody className="divide-y divide-[#E5EEEB]">
+                            {filteredUserOrders.length > 0 ? (
+                              filteredUserOrders.map((ord) => {
+                                const stCfg = getOrderStatusConfig(ord.status)
+                                return (
+                                  <tr key={ord.id} className="hover:bg-[#F9FCFA] transition">
+                                    <td className="py-3.5 px-4">
+                                      <div className="font-mono font-bold text-[#006B55]">
+                                        {ord.reference}
+                                      </div>
+                                      <span
+                                        className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-extrabold uppercase border ${
+                                          ord.source === 'seller'
+                                            ? 'bg-teal-50 text-teal-800 border-teal-200'
+                                            : 'bg-cyan-50 text-cyan-800 border-cyan-200'
+                                        }`}
+                                      >
+                                        {ord.source === 'seller' ? 'Vente Boutique' : 'Achat Client'}
+                                      </span>
+                                    </td>
+
+                                    <td className="py-3.5 px-4 text-[#60716F] whitespace-nowrap">
+                                      {ord.date}
+                                    </td>
+
+                                    <td className="py-3.5 px-4">
+                                      <div className="font-bold text-[#102A2A]">
+                                        {ord.clientName}
+                                      </div>
+                                      <div className="text-[11px] text-[#71827D] font-mono">
+                                        {ord.phone}
+                                      </div>
+                                      {ord.storeName && ord.source === 'seller' && (
+                                        <div className="text-[10px] text-[#006B55] font-semibold">
+                                          Magasin : {ord.storeName}
+                                        </div>
+                                      )}
+                                    </td>
+
+                                    <td className="py-3.5 px-4 text-[#60716F]">
+                                      <div className="font-medium text-[#102A2A]">
+                                        {ord.wilaya} {ord.commune ? `· ${ord.commune}` : ''}
+                                      </div>
+                                      <div className="text-[11px] text-[#71827D]">
+                                        {ord.deliveryType}
+                                      </div>
+                                    </td>
+
+                                    <td className="py-3.5 px-4">
+                                      <div className="font-bold text-[#102A2A]">
+                                        {ord.itemsCount} article(s)
+                                      </div>
+                                      <div className="text-[11px] text-[#71827D] truncate max-w-[150px]" title={ord.items?.map((i) => i.name).join(', ')}>
+                                        {ord.items?.[0]?.name || 'Produits divers'}
+                                      </div>
+                                    </td>
+
+                                    <td className="py-3.5 px-4 font-extrabold font-mono text-[#102A2A] whitespace-nowrap">
+                                      {formatDa(ord.totalDa)} DA
+                                    </td>
+
+                                    <td className="py-3.5 px-4 whitespace-nowrap">
+                                      <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${stCfg.color}`}>
+                                        <span className={`size-1.5 rounded-full ${stCfg.dotColor}`} />
+                                        <span>{stCfg.label}</span>
+                                      </span>
+                                    </td>
+
+                                    <td className="py-3.5 px-4 text-[#60716F] whitespace-nowrap">
+                                      {ord.paymentMethod}
+                                    </td>
+
+                                    <td className="py-3.5 px-4 whitespace-nowrap">
+                                      {ord.couponCode ? (
+                                        <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 border border-amber-200 font-mono text-[11px] text-[#B45309] font-bold">
+                                          <Tag size={11} />
+                                          <span>{ord.couponCode}</span>
+                                          {ord.discountDa ? (
+                                            <span className="text-[10px]">(-{formatDa(ord.discountDa)} DA)</span>
+                                          ) : null}
+                                        </div>
+                                      ) : (
+                                        <span className="text-[#9CAFA9]">—</span>
+                                      )}
+                                    </td>
+
+                                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedOrderDetail(ord)}
+                                        className="px-2.5 py-1 rounded-lg bg-[#F0F5F2] hover:bg-[#E0ECE7] text-[#006B55] font-bold text-xs transition inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Eye size={13} />
+                                        <span>Détails</span>
+                                      </button>
+                                    </td>
+                                  </tr>
+                                )
+                              })
+                            ) : (
+                              <tr>
+                                <td colSpan={10} className="py-12 text-center text-[#71827D]">
+                                  <div className="max-w-xs mx-auto space-y-2">
+                                    <ShoppingBag size={28} className="mx-auto text-[#94A4A0]" />
+                                    <p className="text-xs font-semibold text-[#102A2A]">
+                                      {userOrders.length === 0
+                                        ? `Aucune commande enregistrée pour ${userDisplayName}.`
+                                        : 'Aucune commande ne correspond aux filtres sélectionnés.'}
+                                    </p>
+                                    <p className="text-[11px] text-[#71827D]">
+                                      {userOrders.length === 0
+                                        ? 'Les commandes passées par ce client ou reçues par sa boutique s’afficheront ici en direct.'
+                                        : 'Modifiez vos filtres ou réinitialisez la recherche pour voir toutes les commandes.'}
+                                    </p>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    {/* ========================================================= */}
+                    {/* SECTION: COUPONS & CODES PROMOTIONNELS                    */}
+                    {/* ========================================================= */}
+                    <div className="bg-white rounded-2xl border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] overflow-hidden">
+                      <div className="p-5 border-b border-[#E5EEEB] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h2 className="text-sm font-extrabold text-[#102A2A] font-display flex items-center gap-2">
+                            <Ticket size={17} className="text-[#006B55]" />
+                            <span>Coupons & Codes Promotionnels Associés</span>
+                          </h2>
+                          <p className="text-xs text-[#71827D] mt-0.5">
+                            {userCoupons.filter((c) => c.status === 'ACTIVE').length} code(s) actif(s) · {userCoupons.filter((c) => c.status === 'USED').length} consommé(s) pour le compte de {userDisplayName}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setIsAddCouponModalOpen(true)}
+                          className="px-3.5 py-2 rounded-xl bg-[#006B55] text-white text-xs font-bold hover:bg-[#005544] transition inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                        >
+                          <Plus size={14} />
+                          <span>Attribuer un code promo</span>
+                        </button>
+                      </div>
+
+                      <div className="p-5">
+                        {userCoupons.length > 0 ? (
+                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                            {userCoupons.map((coupon) => (
+                              <div
+                                key={coupon.id}
+                                className={`p-4 rounded-2xl border transition relative space-y-3 ${
+                                  coupon.status === 'ACTIVE'
+                                    ? 'bg-[#F9FCFA] border-[#DCE8E3] hover:border-[#006B55]/40'
+                                    : 'bg-gray-50/60 border-gray-200 opacity-80'
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <div className="p-2 rounded-xl bg-amber-50 text-[#D97706] border border-amber-200">
+                                      <Tag size={16} />
+                                    </div>
+                                    <div>
+                                      <div className="font-mono font-black text-sm text-[#102A2A] tracking-wider">
+                                        {coupon.code}
+                                      </div>
+                                      <span className="text-[10px] font-bold text-[#71827D] uppercase">
+                                        {coupon.assignedTo === 'USER' ? 'Compte Utilisateur' : coupon.assignedTo === 'STORE' ? 'Boutique Vendeur' : 'Offre Dzora'}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                      coupon.status === 'ACTIVE'
+                                        ? 'bg-[#E7F2EF] text-[#006B55] border-[#BBDDD4]'
+                                        : coupon.status === 'USED'
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-gray-100 text-gray-600 border-gray-200'
+                                    }`}
+                                  >
+                                    {coupon.status === 'ACTIVE' ? 'Actif' : coupon.status === 'USED' ? 'Consommé' : 'Expiré'}
+                                  </span>
+                                </div>
+
+                                <p className="text-xs text-[#60716F] leading-relaxed">
+                                  {coupon.description}
+                                </p>
+
+                                <div className="pt-2 border-t border-[#E5EEEB] flex items-center justify-between text-xs">
+                                  <div>
+                                    <span className="text-[11px] text-[#71827D] block">Remise accordée</span>
+                                    <span className="font-black font-mono text-[#006B55] text-sm">
+                                      {coupon.discountType === 'PERCENT' ? `${coupon.discountValue} %` : `${formatDa(coupon.discountValue)} DA`}
+                                    </span>
+                                  </div>
+
+                                  <div className="text-right">
+                                    <span className="text-[11px] text-[#71827D] block">
+                                      {coupon.status === 'USED' && coupon.usedInOrderId ? 'Appliqué à' : 'Seuil minimum'}
+                                    </span>
+                                    <span className="font-bold text-[#102A2A]">
+                                      {coupon.status === 'USED' && coupon.usedInOrderId
+                                        ? coupon.usedInOrderId
+                                        : coupon.minPurchaseDa > 0
+                                        ? `Dès ${formatDa(coupon.minPurchaseDa)} DA`
+                                        : 'Sans minimum'}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center justify-between text-[11px] text-[#71827D] pt-1">
+                                  <span>Expire le : <strong>{coupon.expiresAt}</strong></span>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteCoupon(coupon.id, coupon.code)}
+                                      className="text-red-500 hover:text-red-700 hover:underline inline-flex items-center gap-0.5 cursor-pointer font-bold"
+                                      title="Supprimer ce code promo de la base de données"
+                                    >
+                                      <Trash2 size={11} />
+                                      <span>Supprimer</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        navigator.clipboard.writeText(coupon.code)
+                                        setToastMessage(`Code promo ${coupon.code} copié !`)
+                                        window.setTimeout(() => setToastMessage(null), 2000)
+                                      }}
+                                      className="text-[#006B55] font-bold hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Copy size={11} />
+                                      <span>Copier</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="p-8 rounded-xl bg-[#F7FAF9] border border-[#E5EEEB] text-center space-y-2">
+                            <Ticket size={24} className="mx-auto text-[#94A4A0]" />
+                            <p className="text-xs font-semibold text-[#102A2A]">
+                              Aucun code promo ou coupon actif pour ce compte.
+                            </p>
+                            <p className="text-[11px] text-[#71827D]">
+                              Utilisez le bouton « Attribuer un code promo » ci-dessus pour accorder une remise personnalisée à cet utilisateur.
+                            </p>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )
+              })()}
 
               {/* ========================================================= */}
               {/* TAB 4: AUDIT LOGS & SESSIONS                              */}
@@ -2740,6 +3667,315 @@ function AdminUserDetailsContent() {
                 )}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* MODAL: ORDER DETAILS (INTERACTIVE)                        */}
+      {/* ========================================================= */}
+      {selectedOrderDetail && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-[#DCE8E3] space-y-5 text-xs max-h-[90vh] overflow-y-auto">
+            {/* Modal Header */}
+            <div className="flex items-start justify-between border-b border-[#F0F5F2] pb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-base font-extrabold text-[#102A2A] font-display">
+                    Commande {selectedOrderDetail.reference}
+                  </h3>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      selectedOrderDetail.source === 'seller'
+                        ? 'bg-teal-50 text-teal-800 border-teal-200'
+                        : 'bg-cyan-50 text-cyan-800 border-cyan-200'
+                    }`}
+                  >
+                    {selectedOrderDetail.source === 'seller' ? 'Vente Boutique' : 'Achat Client'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#71827D] mt-0.5">
+                  Enregistrée le {selectedOrderDetail.date} · Suivi : <strong className="font-mono text-[#006B55]">{selectedOrderDetail.trackingNumber || 'En attente'}</strong>
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedOrderDetail(null)}
+                className="text-gray-400 hover:text-gray-600 transition p-1"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Status & Live Updater */}
+            <div className="p-4 rounded-xl bg-[#F7FAF9] border border-[#E5EEEB] space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-[#60716F]">Statut Actuel :</span>
+                {(() => {
+                  const cfg = getOrderStatusConfig(selectedOrderDetail.status)
+                  return (
+                    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border ${cfg.color}`}>
+                      <span className={`size-2 rounded-full ${cfg.dotColor}`} />
+                      <span>{cfg.label}</span>
+                    </span>
+                  )
+                })()}
+              </div>
+
+              <div className="pt-2 border-t border-[#E5EEEB] flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-bold text-[#71827D] mr-1">Changer le statut :</span>
+                <button
+                  type="button"
+                  onClick={() => handleUpdateOrderStatus(selectedOrderDetail.id, 'CONFIRMED')}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-teal-50 text-teal-700 hover:bg-teal-100 border border-teal-200 transition cursor-pointer"
+                >
+                  Confirmer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleUpdateOrderStatus(selectedOrderDetail.id, 'SHIPPED')}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 transition cursor-pointer"
+                >
+                  Expédier
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleUpdateOrderStatus(selectedOrderDetail.id, 'DELIVERED')}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#E7F2EF] text-[#006B55] hover:bg-[#CCE8E0] border border-[#BBDDD4] transition cursor-pointer"
+                >
+                  Livrer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleUpdateOrderStatus(selectedOrderDetail.id, 'CANCELLED')}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-red-50 text-red-700 hover:bg-red-100 border border-red-200 transition cursor-pointer"
+                >
+                  Annuler
+                </button>
+              </div>
+            </div>
+
+            {/* Recipient & Shipping Information */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-[#F7FAF9] border border-[#E5EEEB] space-y-1">
+                <span className="text-[11px] font-bold text-[#71827D] uppercase">Destinataire</span>
+                <div className="font-extrabold text-[#102A2A] text-sm">{selectedOrderDetail.clientName}</div>
+                <div className="text-[#60716F] font-mono">{selectedOrderDetail.phone}</div>
+                {selectedOrderDetail.storeName && (
+                  <div className="text-[11px] text-[#006B55] font-semibold mt-1">
+                    Boutique : {selectedOrderDetail.storeName}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#F7FAF9] border border-[#E5EEEB] space-y-1">
+                <span className="text-[11px] font-bold text-[#71827D] uppercase">Livraison & Adresse</span>
+                <div className="font-extrabold text-[#102A2A]">{selectedOrderDetail.wilaya} {selectedOrderDetail.commune ? `· ${selectedOrderDetail.commune}` : ''}</div>
+                <div className="text-[#60716F]">{selectedOrderDetail.address || 'Adresse standard'}</div>
+                <div className="text-[11px] text-[#71827D]">{selectedOrderDetail.deliveryType} (Frais : {formatDa(selectedOrderDetail.deliveryFee)} DA)</div>
+              </div>
+            </div>
+
+            {/* Items Breakdown */}
+            <div className="border border-[#E5EEEB] rounded-xl overflow-hidden">
+              <div className="p-3 bg-[#F7FAF9] border-b border-[#E5EEEB] font-bold text-xs text-[#102A2A]">
+                Articles commandés ({selectedOrderDetail.items?.length || 1})
+              </div>
+              <div className="divide-y divide-[#E5EEEB]">
+                {selectedOrderDetail.items?.map((item, idx) => (
+                  <div key={item.id || idx} className="p-3 flex items-center justify-between text-xs">
+                    <div>
+                      <div className="font-bold text-[#102A2A]">{item.name}</div>
+                      <div className="text-[11px] text-[#71827D]">
+                        Quantité : {item.quantity} · Prix unitaire : {formatDa(item.price)} DA
+                      </div>
+                    </div>
+                    <div className="font-black font-mono text-sm text-[#102A2A]">
+                      {formatDa(item.price * item.quantity)} DA
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Financial Summary */}
+            <div className="p-4 rounded-xl bg-[#F9FCFA] border border-[#DCE8E3] space-y-2 text-xs">
+              <div className="flex justify-between text-[#60716F]">
+                <span>Sous-total articles :</span>
+                <span className="font-mono font-bold">{formatDa(selectedOrderDetail.totalDa - selectedOrderDetail.deliveryFee + (selectedOrderDetail.discountDa || 0))} DA</span>
+              </div>
+              <div className="flex justify-between text-[#60716F]">
+                <span>Frais de livraison :</span>
+                <span className="font-mono font-bold">+{formatDa(selectedOrderDetail.deliveryFee)} DA</span>
+              </div>
+              {selectedOrderDetail.couponCode && (
+                <div className="flex justify-between text-[#D97706] font-bold">
+                  <span>Code Promo ({selectedOrderDetail.couponCode}) :</span>
+                  <span className="font-mono">−{formatDa(selectedOrderDetail.discountDa || 0)} DA</span>
+                </div>
+              )}
+              <div className="pt-2 border-t border-[#DCE8E3] flex justify-between items-center text-sm">
+                <span className="font-black text-[#102A2A]">Total TTC :</span>
+                <span className="font-black font-mono text-base text-[#006B55]">
+                  {formatDa(selectedOrderDetail.totalDa)} DA
+                </span>
+              </div>
+              <div className="text-[11px] text-[#71827D] pt-1">
+                Mode de règlement : <strong>{selectedOrderDetail.paymentMethod}</strong>
+              </div>
+            </div>
+
+            {/* Modal Actions */}
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#E5EEEB]">
+              <button
+                type="button"
+                onClick={() => setSelectedOrderDetail(null)}
+                className="px-4 py-2 rounded-xl bg-[#006B55] text-white font-bold hover:bg-[#005544] transition cursor-pointer"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* MODAL: ASSIGN CUSTOM COUPON                               */}
+      {/* ========================================================= */}
+      {isAddCouponModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-[#DCE8E3] space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-[#F0F5F2] pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-[#102A2A] font-display flex items-center gap-2">
+                  <Ticket size={16} className="text-[#006B55]" />
+                  <span>Attribuer un code promotionnel</span>
+                </h3>
+                <p className="text-[11px] text-[#71827D] mt-0.5">
+                  Bénéficiaire : <strong className="text-[#102A2A]">{userDisplayName}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAddCouponModalOpen(false)}
+                className="text-gray-400 hover:text-gray-600 transition p-1"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddCustomCoupon} className="space-y-3.5">
+              <div>
+                <label className="block text-[11px] font-bold text-[#60716F] uppercase mb-1">
+                  Code Promotionnel *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newCouponCode}
+                  onChange={(e) => setNewCouponCode(e.target.value.toUpperCase())}
+                  placeholder="Ex : VIP20, BIENVENUE, AID2026…"
+                  className="w-full p-2.5 bg-[#F7FAF9] border border-[#DCE8E3] rounded-xl text-xs font-mono font-bold text-[#102A2A] uppercase placeholder:text-[#94A4A0] focus:bg-white focus:border-[#008F72] outline-none transition"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#60716F] uppercase mb-1">
+                    Type de remise
+                  </label>
+                  <select
+                    value={newCouponType}
+                    onChange={(e) => setNewCouponType(e.target.value as any)}
+                    className="w-full p-2.5 bg-[#F7FAF9] border border-[#DCE8E3] rounded-xl text-xs font-bold text-[#102A2A] outline-none focus:border-[#008F72] transition"
+                  >
+                    <option value="PERCENT">Pourcentage (%)</option>
+                    <option value="FIXED">Montant Fixe (DA)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-[#60716F] uppercase mb-1">
+                    Valeur de la remise *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={1}
+                    value={newCouponValue}
+                    onChange={(e) => setNewCouponValue(e.target.value)}
+                    placeholder={newCouponType === 'PERCENT' ? '15' : '1000'}
+                    className="w-full p-2.5 bg-[#F7FAF9] border border-[#DCE8E3] rounded-xl text-xs font-bold text-[#102A2A] placeholder:text-[#94A4A0] focus:bg-white focus:border-[#008F72] outline-none transition"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#60716F] uppercase mb-1">
+                    Panier minimum (DA)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={newCouponMin}
+                    onChange={(e) => setNewCouponMin(e.target.value)}
+                    placeholder="3000"
+                    className="w-full p-2.5 bg-[#F7FAF9] border border-[#DCE8E3] rounded-xl text-xs font-bold text-[#102A2A] placeholder:text-[#94A4A0] focus:bg-white focus:border-[#008F72] outline-none transition"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-[#60716F] uppercase mb-1">
+                    Date d&apos;expiration
+                  </label>
+                  <input
+                    type="date"
+                    value={newCouponExpiry}
+                    onChange={(e) => setNewCouponExpiry(e.target.value)}
+                    className="w-full p-2.5 bg-[#F7FAF9] border border-[#DCE8E3] rounded-xl text-xs font-bold text-[#102A2A] outline-none focus:border-[#008F72] transition"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-[#60716F] uppercase mb-1">
+                  Description indicative
+                </label>
+                <input
+                  type="text"
+                  value={newCouponDesc}
+                  onChange={(e) => setNewCouponDesc(e.target.value)}
+                  placeholder="Ex : Remise fidélité accordée par l'administration"
+                  className="w-full p-2.5 bg-[#F7FAF9] border border-[#DCE8E3] rounded-xl text-xs text-[#102A2A] placeholder:text-[#94A4A0] focus:bg-white focus:border-[#008F72] outline-none transition"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-[#E5EEEB] flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddCouponModalOpen(false)}
+                  className="px-3.5 py-2 rounded-xl border border-[#DCE8E3] text-[#60716F] font-bold hover:bg-gray-50 transition cursor-pointer"
+                >
+                  Annuler
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-[#006B55] text-white font-bold hover:bg-[#005544] transition cursor-pointer shadow-xs"
+                >
+                  Attribuer le coupon
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

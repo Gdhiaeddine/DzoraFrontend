@@ -248,6 +248,10 @@ export function SellerSubscriptionManager({
       await fetchInvoicesData()
       setSelectedPlanForUpgrade(null)
       showToast(`Félicitations ! Votre boutique est désormais sur la formule ${selectedPlanForUpgrade.name}.`)
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('dzora-seller-subscription-updated'))
+      }
     } catch (err: any) {
       showToast(err.message || 'Erreur lors du changement de plan.')
     } finally {
@@ -313,7 +317,7 @@ export function SellerSubscriptionManager({
               </Link>
             )}
             <ChevronRight size={12} className="text-[#94A4A0]" />
-            <span className="text-[#102A2A] font-semibold">Mon Abonnement Pro</span>
+            <span className="text-[#102A2A] font-semibold">Mon Abonnement</span>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-2xl sm:text-3xl font-extrabold text-[#102A2A] font-display tracking-[-0.035em]">
@@ -321,7 +325,7 @@ export function SellerSubscriptionManager({
             </h1>
             <span className="inline-flex items-center gap-1 rounded-full bg-[#E7F2EF] px-2.5 py-0.5 text-xs font-extrabold text-[#006B55]">
               <Sparkles size={13} />
-              {subDetails?.plan.name || 'Pro'}
+              {subDetails?.plan.name || (activePlanId === 'TRIAL' ? 'Essai Gratuit' : 'Gratuit')}
             </span>
           </div>
           <p className="mt-1 text-sm font-medium text-[#60716F]">

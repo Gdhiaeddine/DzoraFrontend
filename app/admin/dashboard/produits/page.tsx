@@ -29,12 +29,14 @@ import {
   FileText,
   Calendar,
   Sparkles,
+  Video,
 } from 'lucide-react'
 import {
   sellerProductsService,
   SellerProductItem,
   ProductStatus,
 } from '@/lib/seller-products-service'
+import { api } from '@/lib/api'
 
 const REJECTION_PRESETS = [
   'Image de couverture non conforme (filigrane, logo externe ou basse résolution).',
@@ -49,8 +51,8 @@ export default function AdminProductsModerationPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
 
-  // Filtering states
-  const [selectedStatusTab, setSelectedStatusTab] = useState<'ALL' | ProductStatus>('PENDING_REVIEW')
+  // Filtering states (Default to ALL so admin sees all catalog products and submitted products)
+  const [selectedStatusTab, setSelectedStatusTab] = useState<'ALL' | ProductStatus>('ALL')
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedStore, setSelectedStore] = useState('ALL')
   const [selectedCategory, setSelectedCategory] = useState('ALL')
@@ -73,11 +75,19 @@ export default function AdminProductsModerationPage() {
     window.setTimeout(() => setToastMessage(null), 3500)
   }
 
-  // Load products across all registered seller stores
+  // Load products across all real registered seller stores from DB & localStorage
   const loadData = useCallback(async () => {
     try {
       if (typeof window !== 'undefined') {
-        const all = await sellerProductsService.getAllProductsAcrossSellers()
+        let realSellers: any[] = []
+        try {
+          const sellersRes = await api.admin.getSellers({ limit: 100 })
+          if (sellersRes && Array.isArray(sellersRes.data)) {
+            realSellers = sellersRes.data
+          }
+        } catch {}
+
+        const all = await sellerProductsService.getAllProductsAcrossSellers(realSellers)
         setProducts(all)
       }
     } catch {
@@ -91,6 +101,17 @@ export default function AdminProductsModerationPage() {
   useEffect(() => {
     setIsLoading(true)
     loadData()
+
+    const onUpdate = () => {
+      loadData()
+    }
+
+    window.addEventListener('dzora-seller-products-updated', onUpdate)
+    window.addEventListener('storage', onUpdate)
+    return () => {
+      window.removeEventListener('dzora-seller-products-updated', onUpdate)
+      window.removeEventListener('storage', onUpdate)
+    }
   }, [loadData])
 
   const handleRefresh = async () => {
@@ -325,8 +346,18 @@ export default function AdminProductsModerationPage() {
             </p>
           </div>
 
-          {/* Quick stats pill & Refresh */}
+          {/* Quick stats pill, link to /products & Refresh */}
           <div className="flex items-center gap-2.5">
+            <Link
+              href="/products"
+              target="_blank"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#DCE8E3] text-xs font-bold text-[#006B55] hover:bg-[#E7F2EF] transition shadow-xs"
+              title="Ouvrir le catalogue public"
+            >
+              <ExternalLink size={13} />
+              <span>Voir /products</span>
+            </Link>
+
             <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#006B55] bg-[#E7F2EF] px-3.5 py-2 rounded-xl border border-[#BBDDD4]">
               <Boxes size={14} />
               <span>
@@ -620,13 +651,17 @@ export default function AdminProductsModerationPage() {
           {filteredProducts.length === 0 ? (
             <div className="p-12 text-center space-y-3">
               <div className="grid size-12 place-items-center rounded-2xl bg-[#E7F2EF] text-[#006B55] mx-auto">
-                <CheckCircle2 size={24} />
+                <Boxes size={24} />
               </div>
               <h4 className="font-bold text-base text-[#102A2A] font-display">
-                Aucun produit dans cette sélection
+                {products.length === 0
+                  ? 'Aucun produit soumis pour le moment'
+                  : 'Aucun produit dans cette sélection'}
               </h4>
               <p className="text-xs text-[#60716F] max-w-sm mx-auto">
-                Tous les articles soumis ont été traités ou aucun article ne correspond aux filtres de recherche.
+                {products.length === 0
+                  ? "Les articles créés ou soumis par les vendeurs sur leur espace boutique s'afficheront ici en direct pour contrôle qualité et validation administrative."
+                  : 'Tous les articles soumis ont été traités ou aucun article ne correspond aux filtres de recherche.'}
               </p>
               {hasActiveFilters && (
                 <button
@@ -670,6 +705,14 @@ export default function AdminProductsModerationPage() {
                               <div className="size-full flex items-center justify-center text-[#94A4A0]">
                                 <Package size={18} />
                               </div>
+                            )}
+                            {p.video && (
+                              <span
+                                className="absolute bottom-0.5 right-0.5 p-0.5 rounded bg-black/75 text-white shadow-xs"
+                                title="Vidéo de démonstration incluse"
+                              >
+                                <Video size={10} />
+                              </span>
                             )}
                           </div>
                           <div className="min-w-0 max-w-xs">
@@ -781,6 +824,18 @@ export default function AdminProductsModerationPage() {
                       {/* Actions */}
                       <td className="py-3.5 px-4 text-right">
                         <div className="flex items-center justify-end gap-1.5">
+                          {/* Live link on marketplace if approved */}
+                          {p.status === 'APPROVED' && (
+                            <Link
+                              href={`/products/${encodeURIComponent(p.slug)}`}
+                              target="_blank"
+                              className="p-1.5 rounded-lg border border-[#BBDDD4] bg-[#E7F2EF] text-[#006B55] hover:bg-[#d5ebe5] transition cursor-pointer"
+                              title="Voir ce produit sur /products"
+                            >
+                              <ExternalLink size={14} />
+                            </Link>
+                          )}
+
                           {/* Inspect / View Details Button */}
                           <button
                             type="button"
@@ -1027,6 +1082,25 @@ export default function AdminProductsModerationPage() {
               </div>
             </div>
 
+            {/* Video Preview if submitted */}
+            {inspectingProduct.video && (
+              <div className="space-y-1.5 text-xs">
+                <span className="font-bold text-[#102A2A] flex items-center gap-1.5">
+                  <Video size={14} className="text-[#006B55]" />
+                  <span>Vidéo de démonstration fournie par le vendeur :</span>
+                </span>
+                <div className="rounded-2xl overflow-hidden bg-black max-h-[280px] flex items-center justify-center border border-[#DCE8E3]">
+                  <video
+                    src={inspectingProduct.video}
+                    poster={inspectingProduct.videoThumbnail || undefined}
+                    controls
+                    playsInline
+                    className="w-full max-h-[280px] object-contain"
+                  />
+                </div>
+              </div>
+            )}
+
             {/* Rejection / Review feedback if present */}
             {inspectingProduct.rejectionReason && (
               <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-1">
@@ -1049,6 +1123,17 @@ export default function AdminProductsModerationPage() {
               </button>
 
               <div className="flex items-center gap-2">
+                {inspectingProduct.status === 'APPROVED' && (
+                  <Link
+                    href={`/products/${encodeURIComponent(inspectingProduct.slug)}`}
+                    target="_blank"
+                    className="px-3.5 py-2 rounded-xl border border-[#BBDDD4] bg-[#E7F2EF] text-[#006B55] font-bold text-xs hover:bg-[#d5ebe5] transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ExternalLink size={13} />
+                    <span>Voir sur /products</span>
+                  </Link>
+                )}
+
                 {inspectingProduct.status !== 'REJECTED' && (
                   <button
                     type="button"

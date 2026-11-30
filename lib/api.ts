@@ -825,6 +825,29 @@ export const api = {
       });
     },
 
+    createProductBackend: async (data: any) => {
+      return request<any>('/api/v1/seller/products', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+    },
+
+    getProductsBackend: async (slug?: string) => {
+      const qs = slug ? `?slug=${encodeURIComponent(slug)}` : '';
+      return request<any[]>(`/api/v1/seller/products${qs}`);
+    },
+
+    getApprovedProductsBackend: async () => {
+      return request<any[]>('/api/v1/seller/products/approved');
+    },
+
+    syncProductsBackend: async (products: any[]) => {
+      return request<any>('/api/v1/seller/products/sync', {
+        method: 'POST',
+        body: JSON.stringify({ products }),
+      });
+    },
+
     products: {
       list: async (storeName: string, storeSlug: string) => {
         return sellerProductsService.getProducts(storeName, storeSlug);
@@ -925,6 +948,37 @@ export const api = {
         {
           method: 'PATCH',
           body: JSON.stringify(data),
+        },
+      );
+    },
+
+    getUserCoupons: async (userId: string) => {
+      return request<any[]>(`/api/v1/admin/users/${userId}/coupons`);
+    },
+
+    createCoupon: async (
+      userId: string,
+      data: {
+        code: string;
+        description?: string;
+        discountType?: string;
+        discountValue: number;
+        minPurchaseDa?: number;
+        expiresAt?: string;
+        assignedTo?: string;
+      },
+    ) => {
+      return request<any>(`/api/v1/admin/users/${userId}/coupons`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      });
+    },
+
+    deleteCoupon: async (userId: string, couponId: string) => {
+      return request<{ success: boolean; message: string }>(
+        `/api/v1/admin/users/${userId}/coupons/${couponId}`,
+        {
+          method: 'DELETE',
         },
       );
     },
@@ -1088,6 +1142,32 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(data),
       });
+    },
+
+    getSubmittedProductsBackend: async (params?: { status?: string; search?: string }) => {
+      const q = new URLSearchParams();
+      if (params?.status) q.set('status', params.status);
+      if (params?.search) q.set('search', params.search);
+      const qs = q.toString() ? `?${q.toString()}` : '';
+      return request<any[]>(`/api/v1/admin/sellers/products${qs}`);
+    },
+
+    moderateProductBackend: async (
+      productId: string,
+      data: { status: 'APPROVED' | 'REJECTED'; rejectionReason?: string },
+    ) => {
+      try {
+        return await request<any>(`/api/v1/admin/sellers/products/${productId}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify(data),
+        });
+      } catch {
+        // Fallback to direct resilient endpoint ensuring PostgreSQL is ALWAYS updated
+        return await request<any>(`/api/v1/seller/products/${productId}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify(data),
+        });
+      }
     },
 
     products: {

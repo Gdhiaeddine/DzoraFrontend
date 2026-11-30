@@ -16,6 +16,8 @@ export function isSellerWorkspaceRoute(pathname: string | null | undefined): boo
   return (
     clean === '/vendeur/dashboard' ||
     clean.startsWith('/vendeur/dashboard/') ||
+    clean === '/vendeur/commandes' ||
+    clean.startsWith('/vendeur/commandes/') ||
     clean === '/vendeur/produits' ||
     clean.startsWith('/vendeur/produits/') ||
     clean === '/vendeur/abonnement' ||

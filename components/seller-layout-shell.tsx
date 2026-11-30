@@ -33,7 +33,7 @@ import {
   Check,
 } from 'lucide-react'
 import { useAuth } from '@/lib/auth-context'
-import { api } from '@/lib/api'
+import { api, type SellerSubscriptionDetails } from '@/lib/api'
 import { getClientOrders } from '@/lib/client-account'
 import { sellerProductsService } from '@/lib/seller-products-service'
 
@@ -44,6 +44,8 @@ import { sellerProductsService } from '@/lib/seller-products-service'
 export interface SellerContextType {
   sellerStatus: any | null
   sellerProfile: any | null
+  subscription: SellerSubscriptionDetails | null
+  refetchSubscription: () => Promise<void>
   storeDisplayName: string
   storeSlug: string
   userPhone: string | null
@@ -90,7 +92,7 @@ const CATALOG_ITEMS: NavItem[] = [
 ]
 
 const MAIN_NAV_ITEMS: NavItem[] = [
-  { id: 'commandes', label: 'Commandes', icon: ShoppingCart, tab: 'commandes', href: '/vendeur/dashboard?tab=commandes', badgeType: 'orders' },
+  { id: 'commandes', label: 'Commandes', icon: ShoppingCart, tab: 'commandes', href: '/vendeur/commandes', badgeType: 'orders' },
   { id: 'boutique', label: 'Ma boutique', icon: Store, tab: 'boutique', href: '/vendeur/dashboard?tab=boutique' },
   { id: 'livraison', label: 'Expédition & Wilayas', icon: Truck, tab: 'livraison', href: '/vendeur/dashboard?tab=livraison' },
   { id: 'finance', label: 'Finance & Reversement', icon: CreditCard, tab: 'finance', href: '/vendeur/dashboard?tab=finance' },
@@ -149,6 +151,14 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
   // Seller status & profile from backend API
   const [sellerStatus, setSellerStatus] = useState<any | null>(null)
   const [sellerProfile, setSellerProfile] = useState<any | null>(null)
+  const [subscription, setSubscription] = useState<SellerSubscriptionDetails | null>(null)
+
+  const refetchSubscription = useCallback(async () => {
+    try {
+      const sub = await api.seller.getSubscription()
+      if (sub) setSubscription(sub)
+    } catch {}
+  }, [])
 
   useEffect(() => {
     let isMounted = true
@@ -156,7 +166,8 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
     Promise.allSettled([
       api.seller.getStatus(),
       api.seller.getProfile(),
-    ]).then(([statusRes, profileRes]) => {
+      api.seller.getSubscription(),
+    ]).then(([statusRes, profileRes, subRes]) => {
       if (!isMounted) return
 
       if (statusRes.status === 'fulfilled' && statusRes.value) {
@@ -165,12 +176,21 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
       if (profileRes.status === 'fulfilled' && profileRes.value) {
         setSellerProfile(profileRes.value)
       }
+      if (subRes.status === 'fulfilled' && subRes.value) {
+        setSubscription(subRes.value)
+      }
     })
+
+    const handleSubUpdate = () => {
+      refetchSubscription()
+    }
+    window.addEventListener('dzora-seller-subscription-updated', handleSubUpdate)
 
     return () => {
       isMounted = false
+      window.removeEventListener('dzora-seller-subscription-updated', handleSubUpdate)
     }
-  }, [user?.id])
+  }, [user?.id, refetchSubscription])
 
   // Derive Display Identity
   const storeDisplayName =
@@ -188,6 +208,11 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
   const userPhone = user?.phone || sellerProfile?.user?.phone || null
   const userInitials = (storeDisplayName.slice(0, 2) || 'DZ').toUpperCase()
 
+  const planId = subscription?.subscription?.planId || 'TRIAL'
+  const isFreeTrial = planId === 'TRIAL'
+  const planDisplayName = isFreeTrial ? 'Gratuite' : (subscription?.plan?.name || 'Gratuite')
+  const planBadgeText = isFreeTrial ? 'GRATUIT' : (subscription?.plan?.id || 'GRATUIT')
+
   const sellerTypeBadge =
     sellerStatus?.type === 'PHYSICAL_STORE' || sellerProfile?.type === 'PHYSICAL_STORE'
       ? 'Magasin Physique'
@@ -195,39 +220,57 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
       ? 'Boutique E-commerce'
       : 'Vendeur Pro'
 
-  // Load orders count initially from local stores
+  // Load orders count initially and dynamically on update
   useEffect(() => {
     if (typeof window === 'undefined') return
 
-    try {
-      let count = 0
-      const clientOrders = getClientOrders()
-      if (clientOrders) {
-        count += clientOrders.filter((o) => !o.status || o.status === 'PENDING').length
-      }
-
-      const realOrdersKey = `dzora_seller_orders_${storeSlug}`
-      const stored = localStorage.getItem(realOrdersKey)
-      if (stored) {
-        const parsed = JSON.parse(stored)
-        if (Array.isArray(parsed)) {
-          count += parsed.filter((o: any) => o.status === 'to_confirm').length
+    const refreshCounts = () => {
+      try {
+        let count = 0
+        const clientOrders = getClientOrders()
+        if (clientOrders) {
+          count += clientOrders.filter((o) => !o.status || o.status === 'PENDING').length
         }
+
+        const realOrdersKey = `dzora_seller_orders_${storeSlug}`
+        const stored = localStorage.getItem(realOrdersKey)
+        if (stored) {
+          const parsed = JSON.parse(stored)
+          if (Array.isArray(parsed)) {
+            count += parsed.filter((o: any) => o.status === 'to_confirm').length
+          }
+        }
+        setPendingOrdersCount(count)
+      } catch {
+        // Fallback
       }
-      setPendingOrdersCount(count)
-    } catch {
-      // Fallback
     }
+
+    refreshCounts()
+
+    const onOrdersUpdated = () => {
+      refreshCounts()
+    }
+
+    window.addEventListener('dzora-seller-orders-updated', onOrdersUpdated)
+    window.addEventListener('storage', onOrdersUpdated)
 
     sellerProductsService.getProducts(storeDisplayName, storeSlug).then((prods) => {
       setStoreProductsCount(prods.length)
     }).catch(() => {})
+
+    return () => {
+      window.removeEventListener('dzora-seller-orders-updated', onOrdersUpdated)
+      window.removeEventListener('storage', onOrdersUpdated)
+    }
   }, [storeDisplayName, storeSlug])
 
   const contextValue = useMemo<SellerContextType>(
     () => ({
       sellerStatus,
       sellerProfile,
+      subscription,
+      refetchSubscription,
       storeDisplayName,
       storeSlug,
       userPhone,
@@ -245,6 +288,8 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
     [
       sellerStatus,
       sellerProfile,
+      subscription,
+      refetchSubscription,
       storeDisplayName,
       storeSlug,
       userPhone,
@@ -289,7 +334,7 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
                 className="h-8 w-auto object-contain transition-transform group-hover:scale-105"
               />
               <span className="rounded-lg bg-[#E7F2EF] px-2 py-0.5 text-[9px] font-extrabold tracking-[0.14em] text-[#006B55]">
-                PRO
+                VENDEUR
               </span>
             </Link>
             <button
@@ -404,7 +449,15 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
 
             {/* Main Navigation Items */}
             {MAIN_NAV_ITEMS.map((item) => {
-              const isActive = pathname === '/vendeur/dashboard' && currentTab === item.tab
+              const isCommandesActive =
+                item.id === 'commandes' &&
+                (pathname === '/vendeur/commandes' ||
+                  pathname?.startsWith('/vendeur/commandes/') ||
+                  (pathname === '/vendeur/dashboard' && currentTab === 'commandes'))
+              const isActive =
+                item.id === 'commandes'
+                  ? isCommandesActive
+                  : pathname === '/vendeur/dashboard' && currentTab === item.tab
               return (
                 <Link
                   key={item.id}
@@ -431,7 +484,7 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
               )
             })}
 
-            {/* Abonnement PRO (Independent Page Link) */}
+            {/* Abonnement (Independent Page Link) */}
             <Link
               href="/vendeur/abonnement"
               className={`flex w-full items-center justify-between rounded-xl px-3.5 py-2.5 transition text-left ${
@@ -442,16 +495,20 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
             >
               <div className="flex items-center gap-3">
                 <Sparkles size={17} className="text-[#006B55]" />
-                <span>Abonnement PRO</span>
+                <span>Abonnement</span>
               </div>
               <span
                 className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
                   isAbonnementActive
                     ? 'bg-[#006B55] text-white'
-                    : 'bg-[#E7F2EF] text-[#006B55]'
+                    : isFreeTrial
+                    ? 'bg-[#E7F2EF] text-[#006B55] border border-[#BBDDD4]'
+                    : planId === 'BUSINESS'
+                    ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                    : 'bg-[#006B55] text-white'
                 }`}
               >
-                PRO
+                {planBadgeText}
               </span>
             </Link>
 
@@ -602,7 +659,7 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
                       {storeDisplayName}
                     </p>
                     <p className="text-[10px] font-medium text-[#60716F]">
-                      {sellerStatus?.isApproved ? 'Vendeur vérifié' : 'Compte Pro actif'}
+                      {sellerStatus?.isApproved ? 'Vendeur vérifié' : `Formule ${planDisplayName}`}
                     </p>
                   </div>
                   <ChevronDown size={14} className="text-[#94A4A0]" />

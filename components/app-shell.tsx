@@ -20,10 +20,12 @@ export function isShellFree(pathname: string | null | undefined): boolean {
     return true
   }
 
-  // All seller workspaces (dashboard, abonnement, securite, onboarding flow)
+  // All seller workspaces (dashboard, commandes, produits, abonnement, securite, onboarding flow)
   if (
     cleanPath === '/vendeur/dashboard' ||
     cleanPath.startsWith('/vendeur/dashboard/') ||
+    cleanPath === '/vendeur/commandes' ||
+    cleanPath.startsWith('/vendeur/commandes/') ||
     cleanPath === '/vendeur/produits' ||
     cleanPath.startsWith('/vendeur/produits/') ||
     cleanPath === '/vendeur/abonnement' ||

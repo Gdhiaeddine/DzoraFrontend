@@ -40,6 +40,7 @@ export interface CommissionCalculationResult {
   feeType: CommissionFeeType
   commissionAmountDa: number
   netSellerPayoutDa: number
+  finalClientPriceDa: number
   ruleSource: 'SUBCATEGORY_TIER' | 'SUBCATEGORY' | 'CATEGORY_TIER' | 'CATEGORY' | 'PLAN_DEFAULT'
   appliedRuleLabel: string
   planApplied: 'ALL' | SellerPlanTier
@@ -50,6 +51,7 @@ export interface CalculationInput {
   subcategory?: string
   price: number
   sellerPlan?: 'ALL' | SellerPlanTier
+  mode?: 'ADD' | 'DEDUCT'
 }
 
 const STORAGE_KEY = 'dzora_marketplace_commission_rules'
@@ -94,9 +96,9 @@ export const INITIAL_COMMISSION_RULES: CommissionRule[] = [
     targetPlan: 'ALL',
     baseRatePercent: 3.5,
     priceTiers: [
-      { id: 'tier-sp-1', minPrice: 0, maxPrice: 30000, ratePercent: 4.0, label: 'Entrée de gamme (< 30k)' },
-      { id: 'tier-sp-2', minPrice: 30001, maxPrice: 80000, ratePercent: 3.0, label: 'Milieu de gamme (30k-80k)' },
-      { id: 'tier-sp-3', minPrice: 80001, maxPrice: null, ratePercent: 2.5, label: 'Haut de gamme (> 80k)' },
+      { id: 'tier-sp-1', minPrice: 0, maxPrice: 30000, ratePercent: 4.0, feeType: 'PERCENT', label: 'Entrée de gamme (< 30k)' },
+      { id: 'tier-sp-2', minPrice: 30001, maxPrice: 80000, ratePercent: 3.0, feeType: 'PERCENT', label: 'Milieu de gamme (30k-80k)' },
+      { id: 'tier-sp-3', minPrice: 80001, maxPrice: null, ratePercent: 0, fixedFeeDa: 5000, feeType: 'FIXED', label: 'Haut de gamme (> 80k)' },
     ],
     updatedAt: new Date().toISOString(),
   },
@@ -259,6 +261,29 @@ export const commissionService = {
       if (stored) {
         const parsed = JSON.parse(stored)
         if (Array.isArray(parsed) && parsed.length > 0) {
+          // Synchronize smartphones tier 3 if it was still on old default (rate 2.5 without fixedFee 5000)
+          let modified = false
+          for (const r of parsed) {
+            if (
+              (r.subcategorySlug === 'smartphones' || r.id?.includes('smartphones')) &&
+              r.priceTiers
+            ) {
+              const t3 = r.priceTiers.find(
+                (t: any) => t.id === 'tier-sp-3' || (t.minPrice === 80001 && t.maxPrice === null)
+              )
+              if (t3 && (t3.feeType !== 'FIXED' || t3.fixedFeeDa !== 5000)) {
+                t3.feeType = 'FIXED'
+                t3.fixedFeeDa = 5000
+                t3.ratePercent = 0
+                modified = true
+              }
+            }
+          }
+          if (modified) {
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed))
+            } catch {}
+          }
           return parsed
         }
       }
@@ -350,6 +375,7 @@ export const commissionService = {
   calculateCommission(input: CalculationInput): CommissionCalculationResult {
     const price = Math.max(0, input.price || 0)
     const plan: SellerPlanTier = input.sellerPlan && input.sellerPlan !== 'ALL' ? input.sellerPlan : 'PRO'
+    const mode = input.mode || 'ADD'
     const rules = this.getRules()
 
     const normCat = normalize(input.category || '')
@@ -374,7 +400,7 @@ export const commissionService = {
       )
 
       if (subPlanRule) {
-        return this.evaluateRuleTiers(subPlanRule, price, 'SUBCATEGORY_TIER', plan)
+        return this.evaluateRuleTiers(subPlanRule, price, 'SUBCATEGORY_TIER', plan, undefined, mode)
       }
 
       // 1b. Global 'ALL' plans subcategory rule
@@ -384,7 +410,7 @@ export const commissionService = {
 
       if (subAllRule) {
         // If a plan discount applies from seller plan, we can adjust or use rule rate
-        return this.evaluateRuleTiers(subAllRule, price, 'SUBCATEGORY_TIER', 'ALL', plan)
+        return this.evaluateRuleTiers(subAllRule, price, 'SUBCATEGORY_TIER', 'ALL', plan, mode)
       }
     }
 
@@ -394,7 +420,7 @@ export const commissionService = {
       (r) => isCatMatch(r) && !r.subcategorySlug && r.targetPlan === plan
     )
     if (catPlanRule) {
-      return this.evaluateRuleTiers(catPlanRule, price, 'CATEGORY_TIER', plan)
+      return this.evaluateRuleTiers(catPlanRule, price, 'CATEGORY_TIER', plan, undefined, mode)
     }
 
     // 2b. Global 'ALL' plans category rule
@@ -402,19 +428,24 @@ export const commissionService = {
       (r) => isCatMatch(r) && !r.subcategorySlug && r.targetPlan === 'ALL'
     )
     if (catAllRule) {
-      return this.evaluateRuleTiers(catAllRule, price, 'CATEGORY_TIER', 'ALL', plan)
+      return this.evaluateRuleTiers(catAllRule, price, 'CATEGORY_TIER', 'ALL', plan, mode)
     }
 
     // 3. Fallback to Seller Plan Default Rate
+    const isDeduct = mode === 'DEDUCT'
     const fallbackRate = DEFAULT_PLAN_RATES[plan] || 4.0
     const commissionAmt = Math.round((price * fallbackRate) / 100)
+    const finalClientPrice = isDeduct ? price : price + commissionAmt
+    const netPayout = isDeduct ? Math.max(0, price - commissionAmt) : price
+
     return {
-      sellingPriceDa: price,
+      sellingPriceDa: finalClientPrice,
       ratePercent: fallbackRate,
       fixedFeeDa: 0,
       feeType: 'PERCENT',
       commissionAmountDa: commissionAmt,
-      netSellerPayoutDa: Math.max(0, price - commissionAmt),
+      netSellerPayoutDa: netPayout,
+      finalClientPriceDa: finalClientPrice,
       ruleSource: 'PLAN_DEFAULT',
       appliedRuleLabel: `Taux standard forfait ${plan} (${fallbackRate} %)`,
       planApplied: plan,
@@ -429,16 +460,19 @@ export const commissionService = {
     price: number,
     source: 'SUBCATEGORY_TIER' | 'CATEGORY_TIER',
     planScope: 'ALL' | SellerPlanTier,
-    activeSellerPlan?: SellerPlanTier
+    activeSellerPlan?: SellerPlanTier,
+    mode: 'ADD' | 'DEDUCT' = 'ADD'
   ): CommissionCalculationResult {
     let feeType: CommissionFeeType = rule.feeType || 'PERCENT'
     let rate = rule.baseRatePercent
     let fixedFee = rule.baseFixedFeeDa || 0
     let tierLabel = ''
 
+    let matchedTier: PriceIntervalTier | undefined = undefined
+
     // Check price intervals
     if (rule.priceTiers && rule.priceTiers.length > 0) {
-      const matchedTier = rule.priceTiers.find((t) => {
+      matchedTier = rule.priceTiers.find((t) => {
         if (t.maxPrice === null) {
           return price >= t.minPrice
         }
@@ -457,8 +491,9 @@ export const commissionService = {
       }
     }
 
-    // If rule is for 'ALL' plans, Business and Pro sellers get preferential adjustments:
-    if (planScope === 'ALL' && activeSellerPlan) {
+    // If NO specific price tier matched and rule is for 'ALL' plans, Business and Pro sellers get preferential adjustments on base rate.
+    // When an explicit price tier IS matched, the exact rate or fixed fee set by administration applies strictly.
+    if (!matchedTier && planScope === 'ALL' && activeSellerPlan) {
       if (activeSellerPlan === 'BUSINESS') {
         rate = Math.max(1.5, Number((rate - 1.0).toFixed(1)))
         fixedFee = Math.max(0, Math.round(fixedFee * 0.85)) // 15% discount on fixed fee for Business
@@ -479,7 +514,9 @@ export const commissionService = {
     }
 
     commissionAmt = Math.max(0, commissionAmt)
-    const netPayout = Math.max(0, price - commissionAmt)
+    const isDeduct = mode === 'DEDUCT'
+    const finalClientPrice = isDeduct ? price : price + commissionAmt
+    const netPayout = isDeduct ? Math.max(0, price - commissionAmt) : price
 
     const entityName = rule.subcategoryName
       ? `${rule.categoryName} > ${rule.subcategoryName}`
@@ -500,12 +537,13 @@ export const commissionService = {
     }
 
     return {
-      sellingPriceDa: price,
+      sellingPriceDa: finalClientPrice,
       ratePercent: rate,
       fixedFeeDa: fixedFee,
       feeType,
       commissionAmountDa: commissionAmt,
       netSellerPayoutDa: netPayout,
+      finalClientPriceDa: finalClientPrice,
       ruleSource: source,
       appliedRuleLabel: `Barème ${entityName}${tierLabel} [${feeSummary}] [${planLabel}]`,
       planApplied: planScope,
