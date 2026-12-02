@@ -27,6 +27,7 @@ import { api } from '@/lib/api'
 import { SignInDialog } from './sign-in-dialog'
 import { CategoryMegaMenu } from './category-mega-menu'
 import { CATEGORIES_DETAILED } from '@/lib/categories'
+import { InstantSearchBar } from './instant-search-bar'
 
 function formatPhoneDisplay(raw?: string | null): string {
   if (!raw) return ''
@@ -218,22 +219,9 @@ export function Header() {
               {menuOpen ? <X size={19} /> : <Menu size={20} />}
             </button>
             <Logo />
-            <form onSubmit={handleSearchSubmit} className="relative hidden max-w-[670px] flex-1 lg:block">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-[#94A4A0]" size={19} />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Rechercher un produit, une marque, une catégorie…"
-                className="h-11 w-full rounded-xl border border-[#D9E7E2] bg-[#F7FAF9] pl-11 pr-12 text-sm outline-none transition focus:border-[#008F72] focus:ring-2 focus:ring-[#008F72]/10"
-              />
-              <button
-                type="submit"
-                aria-label="Rechercher"
-                className="absolute right-1.5 top-1.5 grid size-8 place-items-center rounded-lg bg-[#006B55] text-white transition hover:bg-[#008F72] cursor-pointer"
-              >
-                <Search size={16} />
-              </button>
-            </form>
+            <div className="hidden max-w-[670px] flex-1 lg:block">
+              <InstantSearchBar variant="desktop" />
+            </div>
             <div className="ml-auto flex items-center gap-4 text-[#102A2A]">
               {/* Trigger for Sign-in Dialog or Account Popover */}
               {currentUser ? (
@@ -495,15 +483,9 @@ export function Header() {
               </span>
             </div>
           </div>
-          <form onSubmit={handleSearchSubmit} className="relative pb-3 lg:hidden">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[#94A4A0]" size={17} />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Rechercher un produit, une marque, une catégorie…"
-              className="h-10 w-full rounded-xl border border-[#D9E7E2] bg-[#F7FAF9] pl-10 pr-4 text-sm outline-none"
-            />
-          </form>
+          <div className="pb-3 lg:hidden">
+            <InstantSearchBar variant="mobile" />
+          </div>
         </div>
         {menuOpen && (
           <div className="border-t border-[#E8F0ED] bg-white px-5 py-4 lg:hidden">

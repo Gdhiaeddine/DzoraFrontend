@@ -138,7 +138,7 @@ export async function compressVideoFile(
 ): Promise<VideoCompressionResult> {
   const {
     maxDimension = 720,
-    targetBitrate = 1_500_000,
+    targetBitrate = 800_000,
     maxDurationSeconds = 60,
     maxInputSizeMb = 100,
   } = options
@@ -167,6 +167,23 @@ export async function compressVideoFile(
   }
 
   onProgress?.(15)
+
+  // Fast path: if video is already <= 2 MB and <= 720p, skip slow real-time MediaRecorder re-encoding
+  if (file.size <= 2 * 1024 * 1024 && rawWidth <= maxDimension && rawHeight <= maxDimension) {
+    onProgress?.(65)
+    const dataUrl = await blobToDataUrl(file)
+    onProgress?.(100)
+    return {
+      dataUrl,
+      blob: file,
+      thumbnail,
+      duration: Math.round(duration),
+      originalSize: file.size,
+      compressedSize: file.size,
+      reductionPercent: 0,
+      mimeType: file.type || 'video/mp4',
+    }
+  }
 
   // Check MediaRecorder availability
   if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
@@ -253,11 +270,17 @@ export async function compressVideoFile(
 
     let animationFrameId: number | null = null
     let isFinished = false
+    let hasStarted = false
+    let stopFallbackTimer: ReturnType<typeof setTimeout> | null = null
+    let overallTimeout: ReturnType<typeof setTimeout> | null = null
 
     const cleanup = () => {
       if (animationFrameId !== null) {
         cancelAnimationFrame(animationFrameId)
       }
+      if (stopFallbackTimer) clearTimeout(stopFallbackTimer)
+      if (overallTimeout) clearTimeout(overallTimeout)
+      stream.getTracks().forEach((track) => track.stop())
       URL.revokeObjectURL(videoUrl)
       video.pause()
       video.removeAttribute('src')
@@ -265,13 +288,11 @@ export async function compressVideoFile(
       video.remove()
     }
 
-    mediaRecorder.onstop = async () => {
+    const finalizeWithBlob = async (recordedBlob: Blob) => {
       try {
-        const compressedBlob = new Blob(chunks, { type: mimeType })
         onProgress?.(95)
-
-        // If compressed is unexpectedly larger than original (rare, e.g. already ultra-compressed video), use original
-        const finalBlob = compressedBlob.size < file.size ? compressedBlob : file
+        const finalBlob =
+          recordedBlob.size > 0 && recordedBlob.size < file.size ? recordedBlob : file
         const dataUrl = await blobToDataUrl(finalBlob)
 
         const reduction = Math.max(
@@ -290,7 +311,7 @@ export async function compressVideoFile(
           originalSize: file.size,
           compressedSize: finalBlob.size,
           reductionPercent: reduction,
-          mimeType,
+          mimeType: finalBlob === file ? file.type || 'video/mp4' : mimeType,
         })
       } catch (err) {
         cleanup()
@@ -298,44 +319,91 @@ export async function compressVideoFile(
       }
     }
 
+    const triggerStop = () => {
+      if (isFinished) return
+      isFinished = true
+      if (animationFrameId !== null) {
+        cancelAnimationFrame(animationFrameId)
+        animationFrameId = null
+      }
+      if (mediaRecorder.state !== 'inactive') {
+        try {
+          mediaRecorder.stop()
+        } catch {
+          void finalizeWithBlob(new Blob(chunks, { type: mimeType }))
+          return
+        }
+        // Safety fallback if browser MediaRecorder.onstop stalls at 90%
+        stopFallbackTimer = setTimeout(() => {
+          void finalizeWithBlob(new Blob(chunks, { type: mimeType }))
+        }, 2500)
+      } else {
+        void finalizeWithBlob(new Blob(chunks, { type: mimeType }))
+      }
+    }
+
+    mediaRecorder.onstop = () => {
+      if (stopFallbackTimer) {
+        clearTimeout(stopFallbackTimer)
+        stopFallbackTimer = null
+      }
+      void finalizeWithBlob(new Blob(chunks, { type: mimeType }))
+    }
+
     video.onerror = () => {
       cleanup()
       reject(new Error('Erreur de lecture du flux vidéo.'))
     }
 
+    video.ontimeupdate = () => {
+      if (!isFinished && video.duration > 0 && video.currentTime >= video.duration - 0.08) {
+        triggerStop()
+      }
+    }
+
     video.oncanplay = () => {
-      if (isFinished) return
+      if (hasStarted || isFinished) return
+      hasStarted = true
 
-      // Draw loop
+      // Safety overall timeout so compression never hangs indefinitely
+      const maxWaitMs = Math.max(15000, Math.ceil((duration || 30) * 1500) + 5000)
+      overallTimeout = setTimeout(() => {
+        triggerStop()
+      }, maxWaitMs)
+
       const renderFrame = () => {
-        if (video.paused || video.ended) return
-
-        ctx.drawImage(video, 0, 0, targetWidth, targetHeight)
-
-        if (video.duration > 0) {
-          const pct = Math.min(90, Math.round(15 + (video.currentTime / video.duration) * 75))
-          onProgress?.(pct)
+        if (isFinished) return
+        if (!video.paused && !video.ended) {
+          ctx.drawImage(video, 0, 0, targetWidth, targetHeight)
+          if (video.duration > 0) {
+            const pct = Math.min(90, Math.round(15 + (video.currentTime / video.duration) * 75))
+            onProgress?.(pct)
+          }
         }
-
+        if (video.ended) {
+          triggerStop()
+          return
+        }
         animationFrameId = requestAnimationFrame(renderFrame)
       }
 
       mediaRecorder.start(200) // 200ms chunk intervals
       video.playbackRate = 1.5 // Speed up processing slightly
-      video.play().catch((err) => {
-        cleanup()
-        reject(new Error('Échec du démarrage de l\'optimisation vidéo : ' + err.message))
-      })
-
-      animationFrameId = requestAnimationFrame(renderFrame)
+      video
+        .play()
+        .then(() => {
+          if (!isFinished) {
+            animationFrameId = requestAnimationFrame(renderFrame)
+          }
+        })
+        .catch((err) => {
+          cleanup()
+          reject(new Error("Échec du démarrage de l'optimisation vidéo : " + err.message))
+        })
     }
 
     video.onended = () => {
-      if (isFinished) return
-      isFinished = true
-      if (mediaRecorder.state !== 'inactive') {
-        mediaRecorder.stop()
-      }
+      triggerStop()
     }
   })
 }

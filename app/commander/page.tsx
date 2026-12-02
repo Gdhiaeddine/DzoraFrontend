@@ -30,6 +30,7 @@ import {
   saveClientPrimaryAddress,
 } from '@/lib/client-account'
 import { CheckoutAddressModal } from '@/components/checkout/checkout-address-modal'
+import { api } from '@/lib/api'
 
 export default function CheckoutPage() {
   const router = useRouter()
@@ -153,6 +154,16 @@ export default function CheckoutPage() {
       paymentMethodLabel:
         paymentMethod === 'cod' ? 'Cash à la livraison (COD)' : 'Carte CIB / Edahabia',
       itemsCount,
+      items: cartItems.map((it) => ({
+        id: it.id,
+        productId: it.id,
+        slug: it.link?.split('/products/')[1]?.split('?')[0] || undefined,
+        name: it.name,
+        price: it.currentPrice,
+        quantity: it.quantity,
+        image: it.image,
+      })),
+      saleRecorded: paymentMethod === 'cib',
     }
 
     if (typeof window !== 'undefined') {
@@ -160,6 +171,19 @@ export default function CheckoutPage() {
       saveClientOrder(orderData, user?.id)
       if (selectedAddress) {
         saveClientPrimaryAddress(selectedAddress, user?.id)
+      }
+      // Record real sales immediately when paying electronically (CIB / Edahabia)
+      if (paymentMethod === 'cib' && orderData.items.length > 0) {
+        void api.seller
+          .recordProductSale(
+            orderData.items.map((it) => ({
+              productId: it.productId,
+              slug: it.slug,
+              name: it.name,
+              quantity: it.quantity,
+            }))
+          )
+          .catch(() => {})
       }
     }
 

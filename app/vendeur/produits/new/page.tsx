@@ -31,8 +31,11 @@ function SellerProductNewContent() {
     let isMounted = true
     const fetchTargetProduct = async () => {
       try {
-        const products = await sellerProductsService.getProducts(storeDisplayName, storeSlug)
-        const found = products.find((p) => p.id === targetId)
+        const found = await sellerProductsService.getProductById(
+          targetId,
+          storeDisplayName,
+          storeSlug
+        )
 
         if (isMounted) {
           if (found) {

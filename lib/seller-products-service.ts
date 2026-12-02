@@ -8,17 +8,47 @@ import { DZORA_PRODUCTS, type CatalogProduct } from './products-data'
 
 export type ProductStatus = 'DRAFT' | 'PENDING_REVIEW' | 'APPROVED' | 'REJECTED' | 'ARCHIVED'
 
+export type OfferCountdownMode = 'NONE' | 'DURATION' | 'ALWAYS'
+
+export interface OfferCountdownConfig {
+  enabled: boolean
+  mode: OfferCountdownMode
+  durationHours?: number
+  endsAt?: string
+  label?: string
+}
+
+export interface ProductColorVariant {
+  id: string
+  name: string
+  hex: string
+  quantity: number
+}
+
+export interface ProductOptionVariant {
+  id: string
+  groupName: string
+  value: string
+  colorName?: string
+  quantity: number
+  priceDelta?: number
+}
+
 export interface SellerProductItem {
   id: string
   name: string
   slug: string
   description?: string
   price: number
+  sellerNetPrice?: number
+  commissionAmountDa?: number
+  commissionRate?: number
   compareAtPrice?: number
   costPrice?: number
   sku: string
   barcode?: string
   stock: number
+  initialStock?: number
   lowStockAlert: number
   category: string
   subcategory?: string
@@ -30,10 +60,16 @@ export interface SellerProductItem {
   videoDuration?: number
   weightKg?: number
   dimensions?: { length?: number; width?: number; height?: number }
+  offerCountdown?: OfferCountdownConfig
+  colorVariants?: ProductColorVariant[]
+  optionVariants?: ProductOptionVariant[]
   status: ProductStatus
   rejectionReason?: string
   reviewedAt?: string
   reviewedBy?: string
+  isVerified?: boolean
+  verifiedAt?: string
+  verifiedBy?: string
   rating: number
   reviewsCount: number
   salesCount: number
@@ -63,6 +99,9 @@ export interface CreateProductInput {
   videoThumbnail?: string | null
   videoDuration?: number
   weightKg?: number
+  offerCountdown?: OfferCountdownConfig
+  colorVariants?: ProductColorVariant[]
+  optionVariants?: ProductOptionVariant[]
   submitForReview?: boolean // if true -> PENDING_REVIEW, else DRAFT
 }
 
@@ -82,6 +121,10 @@ export interface AdminProductStatusOverride {
   rejectionReason?: string
   reviewedAt: string
   reviewedBy: string
+  isVerified?: boolean
+  verifiedAt?: string
+  verifiedBy?: string
+  offerCountdown?: OfferCountdownConfig
 }
 
 export function getAdminStatusOverrides(): Record<string, AdminProductStatusOverride> {
@@ -101,6 +144,58 @@ export function saveAdminStatusOverride(productId: string, override: AdminProduc
     current[productId] = override
     localStorage.setItem(ADMIN_STATUS_OVERRIDES_KEY, JSON.stringify(current))
   } catch {}
+}
+
+export function removeAdminStatusOverride(productId: string) {
+  if (typeof window === 'undefined' || !productId) return
+  try {
+    const current = getAdminStatusOverrides()
+    if (productId in current) {
+      delete current[productId]
+      localStorage.setItem(ADMIN_STATUS_OVERRIDES_KEY, JSON.stringify(current))
+    }
+  } catch {}
+}
+
+function getProductTimestamp(p: Partial<SellerProductItem>): number {
+  const raw = p.updatedAt || p.createdAt
+  const ts = raw ? new Date(raw).getTime() : 0
+  return Number.isFinite(ts) ? ts : 0
+}
+
+function upsertNewerProduct(map: Map<string, SellerProductItem>, candidate: SellerProductItem) {
+  const existing = map.get(candidate.id)
+  if (!existing || getProductTimestamp(candidate) >= getProductTimestamp(existing)) {
+    map.set(candidate.id, candidate)
+  }
+}
+
+function applyAdminStatusOverridesIfNewer(
+  map: Map<string, SellerProductItem>,
+  authoritativeIds?: Set<string>
+) {
+  const overrides = getAdminStatusOverrides()
+  for (const [id, ovr] of Object.entries(overrides)) {
+    if (authoritativeIds?.has(id)) continue
+    const p = map.get(id)
+    if (!p) continue
+    const reviewedTime = ovr.reviewedAt ? new Date(ovr.reviewedAt).getTime() : 0
+    const productTime = getProductTimestamp(p)
+    if (reviewedTime >= productTime) {
+      p.status = ovr.status
+      p.rejectionReason = ovr.rejectionReason
+      p.reviewedAt = ovr.reviewedAt
+      p.reviewedBy = ovr.reviewedBy
+      if (ovr.isVerified !== undefined) {
+        p.isVerified = ovr.isVerified
+        p.verifiedAt = ovr.verifiedAt
+        p.verifiedBy = ovr.verifiedBy
+      }
+      if (ovr.offerCountdown !== undefined) {
+        p.offerCountdown = ovr.offerCountdown
+      }
+    }
+  }
 }
 
 /**
@@ -318,6 +413,32 @@ function getStorageKey(slug: string): string {
   return `${STORAGE_PREFIX}${slug.toLowerCase().trim()}`
 }
 
+/**
+ * Safely persists seller products to localStorage without throwing QuotaExceededError
+ * when a product includes a large base64 video or many images (full payload lives in backend DB).
+ */
+function safeSetProductsStorage(storageKey: string, list: SellerProductItem[]): void {
+  if (typeof window === 'undefined') return
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(list))
+  } catch {
+    try {
+      // Strip heavy base64 video/thumbnail blobs from localStorage cache and retry
+      const compactList = list.map((item) => ({
+        ...item,
+        video: item.video && item.video.startsWith('data:') ? null : item.video,
+        videoThumbnail:
+          item.videoThumbnail && item.videoThumbnail.startsWith('data:') && item.videoThumbnail.length > 50_000
+            ? null
+            : item.videoThumbnail,
+      }))
+      localStorage.setItem(storageKey, JSON.stringify(compactList))
+    } catch {
+      // Cache is full; backend database remains the source of truth
+    }
+  }
+}
+
 function registerSellerSlug(slug: string) {
   if (typeof window === 'undefined' || !slug) return
   try {
@@ -342,8 +463,9 @@ export const sellerProductsService = {
     const key = getStorageKey(storeSlug)
     const normSlug = (storeSlug || '').toLowerCase().trim()
     const productsMap = new Map<string, SellerProductItem>()
+    const backendProductIds = new Set<string>()
 
-    // 1. Fetch live products from PostgreSQL backend database
+    // 1. Fetch live products from PostgreSQL backend database (Authoritative source of truth)
     try {
       const { api } = await import('./api')
       const backendProds = await api.seller.getProductsBackend(storeSlug)
@@ -354,6 +476,7 @@ export const sellerProductsService = {
             const pName = (p.storeName || '').toLowerCase().trim()
             if (!normSlug || pSlug === normSlug || pName === normSlug || pSlug.includes(normSlug) || normSlug.includes(pSlug)) {
               productsMap.set(p.id, p)
+              backendProductIds.add(p.id)
             }
           }
         }
@@ -362,37 +485,33 @@ export const sellerProductsService = {
       console.warn('Backend getProducts error, falling back:', err)
     }
 
-    // 2. Load from local store key if available
+    // 2. Load from local store key if available (only fallback if absent from backend DB)
     try {
       const stored = localStorage.getItem(key)
       if (stored) {
         const parsed = JSON.parse(stored)
         if (Array.isArray(parsed)) {
           for (const p of parsed) {
-            if (isRealProduct(p)) {
-              if (!productsMap.has(p.id)) {
-                productsMap.set(p.id, p)
-              }
+            if (isRealProduct(p) && !backendProductIds.has(p.id)) {
+              upsertNewerProduct(productsMap, p)
             }
           }
         }
       }
     } catch {}
 
-    // 3. Check global SUBMITTED_PRODUCTS_KEY for products belonging to this store
+    // 3. Check global SUBMITTED_PRODUCTS_KEY for products belonging to this store (only fallback if absent from backend DB)
     try {
       const rawGlobal = localStorage.getItem(SUBMITTED_PRODUCTS_KEY)
       if (rawGlobal) {
         const parsed = JSON.parse(rawGlobal)
         if (Array.isArray(parsed)) {
           for (const p of parsed) {
-            if (isRealProduct(p)) {
+            if (isRealProduct(p) && !backendProductIds.has(p.id)) {
               const pSlug = (p.storeSlug || '').toLowerCase().trim()
               const pName = (p.storeName || '').toLowerCase().trim()
               if (pSlug === normSlug || pName === normSlug) {
-                if (!productsMap.has(p.id)) {
-                  productsMap.set(p.id, p)
-                }
+                upsertNewerProduct(productsMap, p)
               }
             }
           }
@@ -400,7 +519,7 @@ export const sellerProductsService = {
       }
     } catch {}
 
-    // 4. Fallback to INITIAL_VENDOR_SUBMISSIONS for this store (e.g. wassimouiuu) so they are NEVER lost even after localStorage wipe!
+    // 4. Fallback to INITIAL_VENDOR_SUBMISSIONS for this store (only if absent from backend DB)
     for (const p of INITIAL_VENDOR_SUBMISSIONS) {
       const pSlug = (p.storeSlug || '').toLowerCase().trim()
       const pName = (p.storeName || '').toLowerCase().trim()
@@ -411,29 +530,37 @@ export const sellerProductsService = {
       }
     }
 
-    // 5. Apply admin moderation overrides (so if admin approved/rejected it, seller immediately sees updated status!)
-    const overrides = getAdminStatusOverrides()
-    for (const [id, ovr] of Object.entries(overrides)) {
-      const p = productsMap.get(id)
-      if (p) {
-        p.status = ovr.status
-        p.rejectionReason = ovr.rejectionReason
-        p.reviewedAt = ovr.reviewedAt
-        p.reviewedBy = ovr.reviewedBy
-      }
-    }
+    // 5. Apply admin moderation overrides whenever local override is newer than or equal to fetched product
+    applyAdminStatusOverridesIfNewer(productsMap)
 
     const result = Array.from(productsMap.values())
-    result.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    result.sort((a, b) => getProductTimestamp(b) - getProductTimestamp(a))
 
-    // Update localStorage cache so it stays synced
-    try {
-      if (result.length > 0) {
-        localStorage.setItem(key, JSON.stringify(result))
-      }
-    } catch {}
+    // Update localStorage cache safely so it stays synced
+    safeSetProductsStorage(key, result)
 
     return result
+  },
+
+  /**
+   * Fetch full single product by ID (including inline video) for editing
+   */
+  async getProductById(
+    id: string,
+    storeName: string,
+    storeSlug: string
+  ): Promise<SellerProductItem | null> {
+    try {
+      const { api } = await import('./api')
+      const full = await api.seller.getProductByIdBackend(id)
+      if (full && full.id) {
+        return full
+      }
+    } catch {
+      // Fallback to list lookup
+    }
+    const list = await this.getProducts(storeName, storeSlug)
+    return list.find((p) => p.id === id) || null
   },
 
   /**
@@ -471,7 +598,7 @@ export const sellerProductsService = {
       lowStockAlert: Number(input.lowStockAlert) || 5,
       category: input.category,
       subcategory: input.subcategory?.trim(),
-      brand: input.brand?.trim() || storeName,
+      brand: input.brand !== undefined ? input.brand.trim() : '',
       images: input.images.length > 0 ? input.images : [mainImg],
       mainImage: mainImg,
       video: input.video !== undefined ? input.video : null,
@@ -489,14 +616,14 @@ export const sellerProductsService = {
     }
 
     const updated = [newProduct, ...products]
-    localStorage.setItem(getStorageKey(storeSlug), JSON.stringify(updated))
+    safeSetProductsStorage(getStorageKey(storeSlug), updated)
 
     // Keep global submitted products registry in sync
     try {
       const existingRaw = localStorage.getItem(SUBMITTED_PRODUCTS_KEY)
       const existing: SellerProductItem[] = existingRaw ? JSON.parse(existingRaw) : []
       const merged = [newProduct, ...existing.filter((p) => p.id !== newProduct.id)]
-      localStorage.setItem(SUBMITTED_PRODUCTS_KEY, JSON.stringify(merged))
+      safeSetProductsStorage(SUBMITTED_PRODUCTS_KEY, merged)
     } catch {}
 
     // Persist to PostgreSQL backend database
@@ -548,6 +675,8 @@ export const sellerProductsService = {
       name: input.name !== undefined ? input.name.trim() : current.name,
       description: input.description !== undefined ? input.description.trim() : current.description,
       price: input.price !== undefined ? Number(input.price) : current.price,
+      ...( (input as any).sellerNetPrice !== undefined ? { sellerNetPrice: Number((input as any).sellerNetPrice) } : {} ),
+      ...( (input as any).commissionAmountDa !== undefined ? { commissionAmountDa: Number((input as any).commissionAmountDa) } : {} ),
       compareAtPrice: input.compareAtPrice !== undefined ? Number(input.compareAtPrice) : current.compareAtPrice,
       costPrice: input.costPrice !== undefined ? Number(input.costPrice) : current.costPrice,
       sku: input.sku !== undefined ? input.sku.trim() : current.sku,
@@ -575,20 +704,50 @@ export const sellerProductsService = {
       updatedAt: new Date().toISOString(),
     }
 
-    products[idx] = updatedProduct
-    localStorage.setItem(getStorageKey(storeSlug), JSON.stringify(products))
+    // Persist to PostgreSQL backend first so re-entering ?edit=... always loads updated data & images
+    let persistedProduct = updatedProduct
+    try {
+      const { api } = await import('./api')
+      const backendRes = await api.seller.updateProductBackend(updatedProduct.id, {
+        ...input,
+        id: updatedProduct.id,
+        storeName,
+        storeSlug,
+        brand: updatedProduct.brand,
+        images: updatedProduct.images,
+        mainImage: updatedProduct.mainImage,
+        sellerNetPrice: (updatedProduct as any).sellerNetPrice,
+        commissionAmountDa: (updatedProduct as any).commissionAmountDa,
+      })
+      if (backendRes && backendRes.id) {
+        persistedProduct = { ...updatedProduct, ...backendRes }
+      }
+    } catch (err) {
+      console.warn('Backend updateProduct sync failed, keeping local persistence:', err)
+    }
+
+    if (persistedProduct.status === 'PENDING_REVIEW' || persistedProduct.status === 'DRAFT') {
+      removeAdminStatusOverride(persistedProduct.id)
+    }
+
+    products[idx] = persistedProduct
+    safeSetProductsStorage(getStorageKey(storeSlug), products)
 
     // Keep global submitted products registry in sync
     try {
       const existingRaw = localStorage.getItem(SUBMITTED_PRODUCTS_KEY)
       if (existingRaw) {
         const existing: SellerProductItem[] = JSON.parse(existingRaw)
-        const updatedGlobal = existing.map((p) => (p.id === updatedProduct.id ? updatedProduct : p))
-        localStorage.setItem(SUBMITTED_PRODUCTS_KEY, JSON.stringify(updatedGlobal))
+        const updatedGlobal = existing.map((p) => (p.id === persistedProduct.id ? persistedProduct : p))
+        safeSetProductsStorage(SUBMITTED_PRODUCTS_KEY, updatedGlobal)
       }
     } catch {}
 
-    return updatedProduct
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('dzora-seller-products-updated'))
+    }
+
+    return persistedProduct
   },
 
   /**
@@ -649,13 +808,13 @@ export const sellerProductsService = {
     }
 
     const updated = [clone, ...products]
-    localStorage.setItem(getStorageKey(storeSlug), JSON.stringify(updated))
+    safeSetProductsStorage(getStorageKey(storeSlug), updated)
 
     try {
       const existingRaw = localStorage.getItem(SUBMITTED_PRODUCTS_KEY)
       const existing: SellerProductItem[] = existingRaw ? JSON.parse(existingRaw) : []
       const merged = [clone, ...existing.filter((p) => p.id !== clone.id)]
-      localStorage.setItem(SUBMITTED_PRODUCTS_KEY, JSON.stringify(merged))
+      safeSetProductsStorage(SUBMITTED_PRODUCTS_KEY, merged)
     } catch {}
 
     return clone
@@ -680,35 +839,32 @@ export const sellerProductsService = {
   },
 
   /**
-   * Get all products across all sellers (all statuses)
-   * Displays all marketplace catalog products as well as all products submitted by vendors.
+   * Get all real products across all sellers from PostgreSQL database (no static catalog items).
    */
   async getAllProductsAcrossSellers(knownSellers?: any[]): Promise<SellerProductItem[]> {
     if (typeof window === 'undefined') return []
     const productsMap = new Map<string, SellerProductItem>()
 
-    // 1. All official marketplace catalog products (DZORA_PRODUCTS)
-    try {
-      const catalogProducts = getCatalogProductsAsSellerProducts()
-      for (const p of catalogProducts) {
-        productsMap.set(p.id, p)
-      }
-    } catch {}
-
-    // 2. Fetch all real vendor products from PostgreSQL database via Backend API
+    // 1. Fetch all real vendor products from PostgreSQL database via Backend API (Authoritative source of truth)
+    const backendProductIds = new Set<string>()
     try {
       const { api } = await import('./api')
       let backendProducts: any[] = []
       try {
         backendProducts = await api.admin.getSubmittedProductsBackend()
       } catch {
-        // Non-admin visitors cannot access admin moderation endpoint; fallback to public approved products
-        backendProducts = await api.seller.getApprovedProductsBackend()
+        try {
+          backendProducts = await api.seller.getProductsBackend()
+        } catch {
+          // Non-admin visitors cannot access admin moderation endpoint; fallback to public approved products
+          backendProducts = await api.seller.getApprovedProductsBackend()
+        }
       }
       if (Array.isArray(backendProducts)) {
         for (const p of backendProducts) {
           if (p && p.id && p.name) {
             productsMap.set(p.id, p)
+            backendProductIds.add(p.id)
           }
         }
       }
@@ -716,14 +872,7 @@ export const sellerProductsService = {
       console.warn('Could not fetch products from backend, falling back to local storage:', err)
     }
 
-    // 3. Initial pending submissions from vendor stores (including wassimouiuu)
-    for (const p of INITIAL_VENDOR_SUBMISSIONS) {
-      if (!productsMap.has(p.id)) {
-        productsMap.set(p.id, p)
-      }
-    }
-
-    // 4. Products submitted by sellers in SUBMITTED_PRODUCTS_KEY
+    // 2. Products submitted by sellers in SUBMITTED_PRODUCTS_KEY (only fallback if absent from backend DB)
     const localSubmitted: SellerProductItem[] = []
     try {
       const rawGlobal = localStorage.getItem(SUBMITTED_PRODUCTS_KEY)
@@ -731,8 +880,8 @@ export const sellerProductsService = {
         const parsed = JSON.parse(rawGlobal)
         if (Array.isArray(parsed)) {
           for (const p of parsed) {
-            if (isRealProduct(p)) {
-              productsMap.set(p.id, p)
+            if (isRealProduct(p) && !backendProductIds.has(p.id)) {
+              upsertNewerProduct(productsMap, p)
               localSubmitted.push(p)
             }
           }
@@ -740,7 +889,7 @@ export const sellerProductsService = {
       }
     } catch {}
 
-    // 5. Scan all localStorage keys for dzora_seller_products_*
+    // 5. Scan all localStorage keys for dzora_seller_products_* (only fallback if absent from backend DB)
     try {
       for (let i = 0; i < localStorage.length; i++) {
         const k = localStorage.key(i)
@@ -751,8 +900,8 @@ export const sellerProductsService = {
               const list: any[] = JSON.parse(raw)
               if (Array.isArray(list)) {
                 for (const p of list) {
-                  if (isRealProduct(p)) {
-                    productsMap.set(p.id, p)
+                  if (isRealProduct(p) && !backendProductIds.has(p.id)) {
+                    upsertNewerProduct(productsMap, p)
                     localSubmitted.push(p)
                   }
                 }
@@ -763,7 +912,7 @@ export const sellerProductsService = {
       }
     } catch {}
 
-    // 6. Automatically sync local products to backend in background if any are present
+    // 6. Automatically sync local-only products to backend in background if any are present
     if (localSubmitted.length > 0) {
       try {
         const { api } = await import('./api')
@@ -771,7 +920,7 @@ export const sellerProductsService = {
       } catch {}
     }
 
-    // 7. For any known real sellers passed from API, load their products
+    // 7. For any known real sellers passed from API, load any missing products
     if (Array.isArray(knownSellers)) {
       for (const seller of knownSellers) {
         const sSlug =
@@ -783,69 +932,128 @@ export const sellerProductsService = {
           registerSellerSlug(sSlug)
           const storeProducts = await this.getProducts(seller.storeName, sSlug)
           for (const p of storeProducts) {
-            if (isRealProduct(p)) {
-              productsMap.set(p.id, p)
+            if (isRealProduct(p) && !backendProductIds.has(p.id)) {
+              upsertNewerProduct(productsMap, p)
             }
           }
         }
       }
     }
 
-    // 8. Apply admin moderation overrides (Approved, Rejected, etc.)
-    const overrides = getAdminStatusOverrides()
-    for (const [id, ovr] of Object.entries(overrides)) {
-      const p = productsMap.get(id)
-      if (p) {
-        p.status = ovr.status
-        p.rejectionReason = ovr.rejectionReason
-        p.reviewedAt = ovr.reviewedAt
-        p.reviewedBy = ovr.reviewedBy
-      }
-    }
+    // 8. Apply admin moderation overrides only for local-only products (backend DB is authoritative)
+    applyAdminStatusOverridesIfNewer(productsMap, backendProductIds)
 
     const list = Array.from(productsMap.values())
-    list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    list.sort((a, b) => getProductTimestamp(b) - getProductTimestamp(a))
     return list
   },
 
   /**
-   * Get all approved products visible on public marketplace (/products)
-   * Strictly filters for status === 'APPROVED' and respects admin moderation overrides.
+   * Get paginated real approved products directly from PostgreSQL backend (no static DZORA_PRODUCTS)
    */
-  async getAllApprovedProducts(): Promise<SellerProductItem[]> {
-    const all = await this.getAllProductsAcrossSellers()
-    const overrides = getAdminStatusOverrides()
-
-    return all.filter((p) => {
-      // 1. If admin override exists, respect it strictly
-      if (overrides[p.id]) {
-        return overrides[p.id].status === 'APPROVED'
+  async getRealApprovedProductsPaginated(params: {
+    limit?: number
+    offset?: number
+    q?: string
+    category?: string
+    sort?: string
+  }): Promise<{ items: SellerProductItem[]; total: number; hasMore: boolean }> {
+    const { api } = await import('./api')
+    const res = await api.seller.getApprovedProductsPaginated(params)
+    if (Array.isArray(res)) {
+      const approved = (res as SellerProductItem[]).filter((p) => p && p.status === 'APPROVED')
+      const offset = params.offset || 0
+      const limit = params.limit || 12
+      const sliced = approved.slice(offset, offset + limit)
+      return {
+        items: sliced,
+        total: approved.length,
+        hasMore: offset + sliced.length < approved.length,
       }
-
-      // 2. Ensure initial seed product requires explicit approval
-      if (p.id === 'prod-wassim-sqdqsdqsdqs-01' && !overrides[p.id]) {
-        return false
+    }
+    const items = Array.isArray(res?.items) ? res.items.filter((p) => p && p.status === 'APPROVED') : []
+    if (items.length === 0 && (params.offset || 0) === 0) {
+      const fallback = await this.getAllApprovedProducts()
+      const limit = params.limit || 12
+      return {
+        items: fallback.slice(0, limit),
+        total: fallback.length,
+        hasMore: fallback.length > limit,
       }
-
-      // 3. Otherwise must have status APPROVED
-      return p.status === 'APPROVED'
-    })
+    }
+    return {
+      items,
+      total: typeof res?.total === 'number' ? res.total : items.length,
+      hasMore: Boolean(res?.hasMore),
+    }
   },
 
   /**
-   * Lookup single product by slug or id across all sellers
+   * Get all approved products visible on public marketplace (/products)
+   * Strictly fetches real approved products from PostgreSQL backend (excluding static DZORA_PRODUCTS).
+   */
+  async getAllApprovedProducts(): Promise<SellerProductItem[]> {
+    try {
+      const { api } = await import('./api')
+      const backendApproved = await api.seller.getApprovedProductsBackend()
+      if (Array.isArray(backendApproved)) {
+        return backendApproved.filter((p) => p && p.status === 'APPROVED')
+      }
+    } catch {
+      // Fallback to local real seller submissions only (no static DZORA_PRODUCTS)
+    }
+
+    const fallback: SellerProductItem[] = []
+    if (typeof window !== 'undefined') {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i)
+          if (k && k.startsWith(STORAGE_PREFIX)) {
+            const raw = localStorage.getItem(k)
+            if (raw) {
+              const list = JSON.parse(raw)
+              if (Array.isArray(list)) {
+                for (const p of list) {
+                  if (isRealProduct(p) && p.status === 'APPROVED') {
+                    fallback.push(p)
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch {}
+    }
+    return fallback
+  },
+
+  /**
+   * Lookup single product by slug or id across all sellers (fetching full media including video)
    */
   async getProductBySlug(slugOrId: string): Promise<SellerProductItem | null> {
     const norm = slugOrId.toLowerCase().trim()
     const all = await this.getAllProductsAcrossSellers()
-    return (
+    const match =
       all.find(
         (p) =>
           p.slug.toLowerCase() === norm ||
           p.id.toLowerCase() === norm ||
           p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') === norm
       ) || null
-    )
+
+    if (match && ((match as any).hasVideo || !match.video)) {
+      try {
+        const { api } = await import('./api')
+        const full = await api.seller.getProductByIdBackend(match.id)
+        if (full && full.id) {
+          return full
+        }
+      } catch {
+        // Return summary match if single fetch unavailable
+      }
+    }
+
+    return match
   },
 
   /**
@@ -1029,6 +1237,151 @@ export const sellerProductsService = {
       updatedAt: reviewedAt,
       ...override,
     }
+  },
+
+  /**
+   * Toggle client-facing "Produit vérifié" badge by admin
+   */
+  async adminSetProductVerified(
+    storeSlug: string,
+    productId: string,
+    isVerified: boolean,
+    reviewerName: string = 'Administrateur Dzora'
+  ): Promise<SellerProductItem | null> {
+    const now = new Date().toISOString()
+
+    // Notify backend PostgreSQL database
+    try {
+      const { api } = await import('./api')
+      await api.admin.setProductVerifiedBackend(productId, isVerified)
+    } catch (err) {
+      console.warn('Backend verified badge update fallback:', err)
+    }
+
+    // Update local override if present
+    const overrides = getAdminStatusOverrides()
+    const prevOverride = overrides[productId]
+    if (prevOverride) {
+      saveAdminStatusOverride(productId, {
+        ...prevOverride,
+        reviewedAt: now,
+        isVerified,
+        verifiedAt: isVerified ? now : undefined,
+        verifiedBy: isVerified ? reviewerName : undefined,
+      })
+    }
+
+    const patch = {
+      isVerified,
+      verifiedAt: isVerified ? now : undefined,
+      verifiedBy: isVerified ? reviewerName : undefined,
+      updatedAt: now,
+    }
+
+    if (storeSlug) {
+      const key = getStorageKey(storeSlug)
+      try {
+        const stored = localStorage.getItem(key)
+        if (stored) {
+          const list: SellerProductItem[] = JSON.parse(stored)
+          const idx = list.findIndex((p) => p.id === productId)
+          if (idx !== -1) {
+            list[idx] = { ...list[idx], ...patch }
+            localStorage.setItem(key, JSON.stringify(list))
+          }
+        }
+      } catch {}
+    }
+
+    try {
+      const existingRaw = localStorage.getItem(SUBMITTED_PRODUCTS_KEY)
+      if (existingRaw) {
+        const existing: SellerProductItem[] = JSON.parse(existingRaw)
+        const updatedGlobal = existing.map((p) =>
+          p.id === productId ? { ...p, ...patch } : p
+        )
+        localStorage.setItem(SUBMITTED_PRODUCTS_KEY, JSON.stringify(updatedGlobal))
+      }
+    } catch {}
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('dzora-seller-products-updated'))
+    }
+
+    const updated = await this.getProductById(productId, '', storeSlug)
+    if (updated) {
+      return { ...updated, ...patch }
+    }
+    return null
+  },
+
+  /**
+   * Update offer countdown configuration by admin (NONE / DURATION / ALWAYS)
+   */
+  async adminSetProductOfferCountdown(
+    storeSlug: string,
+    productId: string,
+    offerCountdown: OfferCountdownConfig
+  ): Promise<SellerProductItem | null> {
+    const now = new Date().toISOString()
+
+    try {
+      const { api } = await import('./api')
+      await api.admin.setProductOfferCountdownBackend(productId, offerCountdown)
+    } catch (err) {
+      console.warn('Backend offer countdown update fallback:', err)
+    }
+
+    const overrides = getAdminStatusOverrides()
+    const prevOverride = overrides[productId]
+    if (prevOverride) {
+      saveAdminStatusOverride(productId, {
+        ...prevOverride,
+        reviewedAt: now,
+        offerCountdown,
+      })
+    }
+
+    const patch = {
+      offerCountdown,
+      updatedAt: now,
+    }
+
+    if (storeSlug) {
+      const key = getStorageKey(storeSlug)
+      try {
+        const stored = localStorage.getItem(key)
+        if (stored) {
+          const list: SellerProductItem[] = JSON.parse(stored)
+          const idx = list.findIndex((p) => p.id === productId)
+          if (idx !== -1) {
+            list[idx] = { ...list[idx], ...patch }
+            localStorage.setItem(key, JSON.stringify(list))
+          }
+        }
+      } catch {}
+    }
+
+    try {
+      const existingRaw = localStorage.getItem(SUBMITTED_PRODUCTS_KEY)
+      if (existingRaw) {
+        const existing: SellerProductItem[] = JSON.parse(existingRaw)
+        const updatedGlobal = existing.map((p) =>
+          p.id === productId ? { ...p, ...patch } : p
+        )
+        localStorage.setItem(SUBMITTED_PRODUCTS_KEY, JSON.stringify(updatedGlobal))
+      }
+    } catch {}
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('dzora-seller-products-updated'))
+    }
+
+    const updated = await this.getProductById(productId, '', storeSlug)
+    if (updated) {
+      return { ...updated, ...patch }
+    }
+    return null
   },
 
   /**

@@ -63,8 +63,6 @@ export default function AdminProductsModerationPage() {
   const itemsPerPage = 8
 
   // Modals state
-  const [inspectingProduct, setInspectingProduct] = useState<SellerProductItem | null>(null)
-  const [inspectImageIndex, setInspectImageIndex] = useState(0)
   const [rejectingProduct, setRejectingProduct] = useState<SellerProductItem | null>(null)
   const [rejectionReason, setRejectionReason] = useState('')
 
@@ -108,9 +106,11 @@ export default function AdminProductsModerationPage() {
 
     window.addEventListener('dzora-seller-products-updated', onUpdate)
     window.addEventListener('storage', onUpdate)
+    window.addEventListener('focus', onUpdate)
     return () => {
       window.removeEventListener('dzora-seller-products-updated', onUpdate)
       window.removeEventListener('storage', onUpdate)
+      window.removeEventListener('focus', onUpdate)
     }
   }, [loadData])
 
@@ -176,7 +176,10 @@ export default function AdminProductsModerationPage() {
       if (sortBy === 'price-asc') return a.price - b.price
       if (sortBy === 'price-desc') return b.price - a.price
       if (sortBy === 'low-stock') return a.stock - b.stock
-      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      return (
+        new Date(b.updatedAt || b.createdAt).getTime() -
+        new Date(a.updatedAt || a.createdAt).getTime()
+      )
     })
 
     return result
@@ -203,9 +206,6 @@ export default function AdminProductsModerationPage() {
         'Super Admin Dzora'
       )
       setProducts((prev) => prev.map((item) => (item.id === p.id ? updated : item)))
-      if (inspectingProduct?.id === p.id) {
-        setInspectingProduct(updated)
-      }
       showToast(`Le produit « ${p.name} » a été approuvé et publié en ligne.`)
     } catch {
       showToast('Erreur lors de la validation du produit.')
@@ -230,9 +230,6 @@ export default function AdminProductsModerationPage() {
       setProducts((prev) =>
         prev.map((item) => (item.id === rejectingProduct.id ? updated : item))
       )
-      if (inspectingProduct?.id === rejectingProduct.id) {
-        setInspectingProduct(updated)
-      }
       showToast(`Le produit « ${rejectingProduct.name} » a été rejeté avec motif.`)
       setRejectingProduct(null)
       setRejectionReason('')
@@ -648,7 +645,17 @@ export default function AdminProductsModerationPage() {
             </div>
           </div>
 
-          {filteredProducts.length === 0 ? (
+          {isLoading ? (
+            <div className="p-14 flex flex-col items-center justify-center text-center space-y-3">
+              <div className="size-10 rounded-full border-3 border-[#006B55]/20 border-t-[#006B55] animate-spin" />
+              <p className="text-sm font-bold text-[#102A2A]">
+                Chargement des produits soumis…
+              </p>
+              <p className="text-xs text-[#60716F]">
+                Récupération en direct depuis la base de données Dzora
+              </p>
+            </div>
+          ) : filteredProducts.length === 0 ? (
             <div className="p-12 text-center space-y-3">
               <div className="grid size-12 place-items-center rounded-2xl bg-[#E7F2EF] text-[#006B55] mx-auto">
                 <Boxes size={24} />
@@ -716,17 +723,13 @@ export default function AdminProductsModerationPage() {
                             )}
                           </div>
                           <div className="min-w-0 max-w-xs">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setInspectingProduct(p)
-                                setInspectImageIndex(0)
-                              }}
-                              className="font-extrabold text-xs text-[#102A2A] hover:text-[#006B55] transition text-left line-clamp-1 cursor-pointer"
+                            <Link
+                              href={`/admin/dashboard/produits/${encodeURIComponent(p.id)}`}
+                              className="font-extrabold text-xs text-[#102A2A] hover:text-[#006B55] transition text-left line-clamp-1 block"
                               title={p.name}
                             >
                               {p.name}
-                            </button>
+                            </Link>
                             <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                               <span className="font-mono text-[10px] text-[#71827D]">
                                 SKU: {p.sku}
@@ -836,18 +839,14 @@ export default function AdminProductsModerationPage() {
                             </Link>
                           )}
 
-                          {/* Inspect / View Details Button */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setInspectingProduct(p)
-                              setInspectImageIndex(0)
-                            }}
-                            className="p-1.5 rounded-lg border border-[#DCE8E3] bg-[#F7FAF9] text-[#4A5D58] hover:bg-[#E7F2EF] hover:text-[#006B55] transition cursor-pointer"
+                          {/* Inspect / View Details Link */}
+                          <Link
+                            href={`/admin/dashboard/produits/${encodeURIComponent(p.id)}`}
+                            className="p-1.5 rounded-lg border border-[#DCE8E3] bg-[#F7FAF9] text-[#4A5D58] hover:bg-[#E7F2EF] hover:text-[#006B55] transition cursor-pointer inline-flex items-center justify-center"
                             title="Inspecter le produit en détail"
                           >
                             <Eye size={14} />
-                          </button>
+                          </Link>
 
                           {/* Approve Button */}
                           {p.status !== 'APPROVED' && (
@@ -921,248 +920,6 @@ export default function AdminProductsModerationPage() {
           )}
         </div>
       </main>
-
-      {/* ========================================================= */}
-      {/* MODAL 1: INSPECTION & PRÉVISUALISATION DÉTAILLÉE PRODUIT   */}
-      {/* ========================================================= */}
-      {inspectingProduct && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150"
-        >
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-[#DCE8E3] max-h-[90vh] overflow-y-auto space-y-5 animate-in zoom-in-95">
-            {/* Header */}
-            <div className="flex items-start justify-between pb-4 border-b border-[#DCE8E3]">
-              <div>
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-[11px] font-mono font-bold text-[#71827D]">
-                    SKU: {inspectingProduct.sku}
-                  </span>
-                  {inspectingProduct.status === 'APPROVED' ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#E7F2EF] text-[#006B55]">
-                      <CheckCircle2 size={11} />
-                      Approuvé
-                    </span>
-                  ) : inspectingProduct.status === 'PENDING_REVIEW' ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800">
-                      <Clock size={11} />
-                      En attente de modération
-                    </span>
-                  ) : inspectingProduct.status === 'REJECTED' ? (
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-50 text-red-800">
-                      <AlertCircle size={11} />
-                      Refusé
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-gray-100 text-gray-700">
-                      Brouillon
-                    </span>
-                  )}
-                </div>
-                <h3 className="text-lg font-extrabold text-[#102A2A] font-display">
-                  {inspectingProduct.name}
-                </h3>
-                <p className="text-xs text-[#60716F]">
-                  Boutique : <strong>{inspectingProduct.storeName}</strong> (/{inspectingProduct.storeSlug})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setInspectingProduct(null)}
-                className="p-1.5 rounded-lg text-[#71827D] hover:bg-[#F4FAF7] hover:text-[#102A2A] transition cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Gallery Preview */}
-            <div className="space-y-2">
-              <div className="relative h-64 w-full rounded-2xl overflow-hidden bg-[#F8FAF9] border border-[#DCE8E3]">
-                {inspectingProduct.images && inspectingProduct.images.length > 0 ? (
-                  <Image
-                    src={inspectingProduct.images[inspectImageIndex] || inspectingProduct.mainImage}
-                    alt={inspectingProduct.name}
-                    fill
-                    className="object-contain"
-                  />
-                ) : inspectingProduct.mainImage ? (
-                  <Image
-                    src={inspectingProduct.mainImage}
-                    alt={inspectingProduct.name}
-                    fill
-                    className="object-contain"
-                  />
-                ) : (
-                  <div className="size-full flex items-center justify-center text-[#94A4A0]">
-                    <Package size={32} />
-                  </div>
-                )}
-              </div>
-
-              {/* Thumbnails row */}
-              {inspectingProduct.images && inspectingProduct.images.length > 1 && (
-                <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                  {inspectingProduct.images.map((img, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setInspectImageIndex(idx)}
-                      className={`relative size-14 rounded-xl overflow-hidden border-2 transition cursor-pointer shrink-0 ${
-                        inspectImageIndex === idx
-                          ? 'border-[#006B55] ring-2 ring-[#006B55]/20'
-                          : 'border-[#DCE8E3] hover:border-[#94A4A0]'
-                      }`}
-                    >
-                      <Image src={img} alt={`Thumb ${idx + 1}`} fill className="object-cover" />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Product Specifications Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-              <div className="p-3 rounded-xl bg-[#F8FAF9] border border-[#DCE8E3]">
-                <span className="text-[10px] text-[#71827D] font-bold uppercase tracking-wider block">
-                  Prix de Vente
-                </span>
-                <span className="text-base font-extrabold text-[#102A2A] mt-0.5 block">
-                  {formatPrice(inspectingProduct.price)}
-                </span>
-                {inspectingProduct.compareAtPrice && (
-                  <span className="text-[10px] text-[#94A4A0] line-through">
-                    {formatPrice(inspectingProduct.compareAtPrice)}
-                  </span>
-                )}
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#F8FAF9] border border-[#DCE8E3]">
-                <span className="text-[10px] text-[#71827D] font-bold uppercase tracking-wider block">
-                  Stock Réel
-                </span>
-                <span className="text-base font-extrabold text-[#102A2A] mt-0.5 block">
-                  {inspectingProduct.stock} unités
-                </span>
-                <span className="text-[10px] text-[#60716F]">
-                  Alerte : {inspectingProduct.lowStockAlert || 5}
-                </span>
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#F8FAF9] border border-[#DCE8E3]">
-                <span className="text-[10px] text-[#71827D] font-bold uppercase tracking-wider block">
-                  Catégorie
-                </span>
-                <span className="font-bold text-[#102A2A] mt-0.5 block truncate">
-                  {inspectingProduct.category}
-                </span>
-                <span className="text-[10px] text-[#60716F] truncate block">
-                  {inspectingProduct.subcategory || 'Générale'}
-                </span>
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#F8FAF9] border border-[#DCE8E3]">
-                <span className="text-[10px] text-[#71827D] font-bold uppercase tracking-wider block">
-                  Marque
-                </span>
-                <span className="font-bold text-[#102A2A] mt-0.5 block truncate">
-                  {inspectingProduct.brand || 'Générique'}
-                </span>
-                <span className="text-[10px] text-[#60716F]">
-                  Poids : {inspectingProduct.weightKg ? `${inspectingProduct.weightKg} kg` : 'Non spécifié'}
-                </span>
-              </div>
-            </div>
-
-            {/* Description */}
-            <div className="space-y-1.5 text-xs">
-              <span className="font-bold text-[#102A2A]">Description fournie par le vendeur :</span>
-              <div className="p-3 rounded-xl bg-[#F8FAF9] border border-[#DCE8E3] text-[#4A5D58] leading-relaxed whitespace-pre-wrap">
-                {inspectingProduct.description || 'Aucune description rédigée.'}
-              </div>
-            </div>
-
-            {/* Video Preview if submitted */}
-            {inspectingProduct.video && (
-              <div className="space-y-1.5 text-xs">
-                <span className="font-bold text-[#102A2A] flex items-center gap-1.5">
-                  <Video size={14} className="text-[#006B55]" />
-                  <span>Vidéo de démonstration fournie par le vendeur :</span>
-                </span>
-                <div className="rounded-2xl overflow-hidden bg-black max-h-[280px] flex items-center justify-center border border-[#DCE8E3]">
-                  <video
-                    src={inspectingProduct.video}
-                    poster={inspectingProduct.videoThumbnail || undefined}
-                    controls
-                    playsInline
-                    className="w-full max-h-[280px] object-contain"
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Rejection / Review feedback if present */}
-            {inspectingProduct.rejectionReason && (
-              <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-1">
-                <div className="font-bold flex items-center gap-1.5 text-red-700">
-                  <AlertCircle size={14} />
-                  <span>Motif du précédent rejet :</span>
-                </div>
-                <p>{inspectingProduct.rejectionReason}</p>
-              </div>
-            )}
-
-            {/* Footer Decision Buttons */}
-            <div className="pt-4 flex items-center justify-between gap-3 border-t border-[#DCE8E3]">
-              <button
-                type="button"
-                onClick={() => setInspectingProduct(null)}
-                className="px-4 py-2 rounded-xl bg-white border border-[#DCE8E3] text-[#60716F] font-bold text-xs hover:bg-[#F4FAF7] transition cursor-pointer"
-              >
-                Fermer
-              </button>
-
-              <div className="flex items-center gap-2">
-                {inspectingProduct.status === 'APPROVED' && (
-                  <Link
-                    href={`/products/${encodeURIComponent(inspectingProduct.slug)}`}
-                    target="_blank"
-                    className="px-3.5 py-2 rounded-xl border border-[#BBDDD4] bg-[#E7F2EF] text-[#006B55] font-bold text-xs hover:bg-[#d5ebe5] transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <ExternalLink size={13} />
-                    <span>Voir sur /products</span>
-                  </Link>
-                )}
-
-                {inspectingProduct.status !== 'REJECTED' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRejectingProduct(inspectingProduct)
-                      setRejectionReason(inspectingProduct.rejectionReason || '')
-                    }}
-                    className="px-4 py-2 rounded-xl border border-red-200 bg-red-50 text-red-700 font-bold text-xs hover:bg-red-100 transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <X size={14} />
-                    <span>Rejeter avec motif</span>
-                  </button>
-                )}
-
-                {inspectingProduct.status !== 'APPROVED' && (
-                  <button
-                    type="button"
-                    onClick={() => handleApprove(inspectingProduct)}
-                    className="px-4 py-2 rounded-xl bg-[#006B55] text-white font-bold text-xs hover:bg-[#005544] shadow-xs transition flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Check size={14} />
-                    <span>Approuver et Publier</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ========================================================= */}
       {/* MODAL 2: CONFIRMATION REJET PRODUIT AVEC MOTIF PRÉCIS     */}

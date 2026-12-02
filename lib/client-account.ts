@@ -19,6 +19,16 @@ export interface ClientOrder {
   paymentMethod: 'COD' | 'CIB' | 'BANK'
   paymentMethodLabel: string
   itemsCount?: number
+  items?: Array<{
+    id?: string
+    productId?: string
+    slug?: string
+    name: string
+    price: number
+    quantity: number
+    image?: string
+  }>
+  saleRecorded?: boolean
 }
 
 export interface ClientAddress {
@@ -144,6 +154,8 @@ export function saveClientOrder(order: Partial<ClientOrder>, userId?: string | n
     paymentMethod: order.paymentMethod || 'COD',
     paymentMethodLabel: order.paymentMethodLabel || 'Cash à la livraison (COD)',
     itemsCount: order.itemsCount || 1,
+    items: order.items,
+    saleRecorded: order.saleRecorded,
   }
 
   if (typeof window !== 'undefined') {
@@ -154,6 +166,42 @@ export function saveClientOrder(order: Partial<ClientOrder>, userId?: string | n
   }
 
   return fullOrder
+}
+
+/**
+ * Syncs order status (e.g. DELIVERED when seller marks delivered) across all client order stores
+ */
+export function updateClientOrderStatusInStorage(
+  orderId: string,
+  status: ClientOrder['status'],
+  statusLabel: string
+) {
+  if (typeof window === 'undefined') return
+  const cleanId = orderId.replace(/^#/, '')
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)
+      if (k && k.startsWith('dzora_orders_')) {
+        const raw = localStorage.getItem(k)
+        if (!raw) continue
+        const list: ClientOrder[] = JSON.parse(raw)
+        if (!Array.isArray(list)) continue
+        let changed = false
+        const next = list.map((o) => {
+          if (o.orderId.replace(/^#/, '') === cleanId) {
+            changed = true
+            return { ...o, status, statusLabel }
+          }
+          return o
+        })
+        if (changed) {
+          localStorage.setItem(k, JSON.stringify(next))
+        }
+      }
+    }
+  } catch {
+    // Storage fallback
+  }
 }
 
 /**

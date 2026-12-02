@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useMemo, useEffect, useCallback, Suspense } from 'react'
+import React, { useState, useMemo, useEffect, useCallback, useRef, Suspense } from 'react'
 import Link from 'next/link'
 import { useSearchParams, useRouter } from 'next/navigation'
 import {
@@ -20,7 +20,8 @@ import {
   Sparkles,
   SlidersHorizontal,
 } from 'lucide-react'
-import { DZORA_PRODUCTS, type CatalogProduct } from '@/lib/products-data'
+import { type CatalogProduct } from '@/lib/products-data'
+import { api } from '@/lib/api'
 import {
   sellerProductsService,
   sellerProductToCatalogProduct,
@@ -66,13 +67,15 @@ function ProductsPageContent() {
   )
   const [minPrice, setMinPrice] = useState<number>(0)
   const [maxPrice, setMaxPrice] = useState<number>(50000)
+  const [hasCustomPriceFilter, setHasCustomPriceFilter] = useState(false)
   const [minRating, setMinRating] = useState<number | null>(null) // 4 or 3
   const [inStockOnly, setInStockOnly] = useState(false)
   const [fastDeliveryOnly, setFastDeliveryOnly] = useState(false)
   const [verifiedSellerOnly, setVerifiedSellerOnly] = useState(false)
   const [cashOnDeliveryOnly, setCashOnDeliveryOnly] = useState(false)
   const [sortBy, setSortBy] = useState<SortOption>('relevance')
-  const [currentPage, setCurrentPage] = useState(1)
+  const BATCH_SIZE = 12
+  const [visibleCount, setVisibleCount] = useState(BATCH_SIZE)
   const [isMobileFilterOpen, setIsMobileFilterOpen] = useState(false)
 
   // Feedback toast, Cart & Favorites
@@ -81,44 +84,146 @@ function ProductsPageContent() {
   const [toastMessage, setToastMessage] = useState<string | null>(null)
   const [addedItems, setAddedItems] = useState<Record<string, boolean>>({})
 
-  // Real approved products from admin moderation / seller system
+  // Real approved products from PostgreSQL database (no static DZORA_PRODUCTS)
   const [approvedProducts, setApprovedProducts] = useState<CatalogProduct[]>([])
-  const [hasLoadedApproved, setHasLoadedApproved] = useState(false)
+  const [isInitialLoading, setIsInitialLoading] = useState(true)
+  const [isLoadingMore, setIsLoadingMore] = useState(false)
+  const [dbHasMore, setDbHasMore] = useState(false)
+  const [meiliSearchHits, setMeiliSearchHits] = useState<CatalogProduct[] | null>(null)
+  const loadMoreRef = useRef<HTMLDivElement>(null)
 
-  const fetchApproved = useCallback(async () => {
+  const fetchInitialApproved = useCallback(async () => {
     try {
-      const approved = await sellerProductsService.getAllApprovedProducts()
-      setApprovedProducts((approved || []).map(sellerProductToCatalogProduct))
+      const res = await sellerProductsService.getRealApprovedProductsPaginated({
+        limit: BATCH_SIZE,
+        offset: 0,
+      })
+      setApprovedProducts((res.items || []).map(sellerProductToCatalogProduct))
+      setDbHasMore(res.hasMore)
     } catch {
-      setApprovedProducts(DZORA_PRODUCTS)
+      try {
+        const allApproved = await sellerProductsService.getAllApprovedProducts()
+        setApprovedProducts((allApproved || []).map(sellerProductToCatalogProduct))
+      } catch {
+        setApprovedProducts([])
+      }
+      setDbHasMore(false)
     } finally {
-      setHasLoadedApproved(true)
+      setIsInitialLoading(false)
     }
   }, [])
 
+  const fetchMoreApproved = useCallback(async () => {
+    if (isLoadingMore || !dbHasMore) return
+    setIsLoadingMore(true)
+    try {
+      const res = await sellerProductsService.getRealApprovedProductsPaginated({
+        limit: BATCH_SIZE,
+        offset: approvedProducts.length,
+      })
+      const nextItems = (res.items || []).map(sellerProductToCatalogProduct)
+      setApprovedProducts((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id))
+        const uniqueNext = nextItems.filter((p) => !existingIds.has(p.id))
+        return [...prev, ...uniqueNext]
+      })
+      setDbHasMore(res.hasMore)
+    } catch {
+      setDbHasMore(false)
+    } finally {
+      setIsLoadingMore(false)
+    }
+  }, [isLoadingMore, dbHasMore, approvedProducts.length])
+
   useEffect(() => {
-    fetchApproved()
+    fetchInitialApproved()
 
     const handleStorageChange = () => {
-      fetchApproved()
+      fetchInitialApproved()
     }
 
     window.addEventListener('storage', handleStorageChange)
     window.addEventListener('focus', handleStorageChange)
     window.addEventListener('dzora-seller-products-updated', handleStorageChange)
-    return () => {
+  return () => {
       window.removeEventListener('storage', handleStorageChange)
       window.removeEventListener('focus', handleStorageChange)
       window.removeEventListener('dzora-seller-products-updated', handleStorageChange)
     }
-  }, [fetchApproved])
+  }, [fetchInitialApproved])
 
-  const activeProducts = useMemo(() => {
-    if (hasLoadedApproved) {
-      return approvedProducts
+  const activeProducts = approvedProducts
+
+  const priceBounds = useMemo(() => {
+    if (activeProducts.length === 0) return { min: 0, max: 50000 }
+    const prices = activeProducts.map((p) => Number(p.price) || 0).filter((n) => n >= 0)
+    if (prices.length === 0) return { min: 0, max: 50000 }
+    const rawMax = Math.max(...prices)
+    const step = rawMax > 50000 ? 5000 : 1000
+    const max = Math.max(1000, Math.ceil(rawMax / step) * step)
+    return { min: 0, max }
+  }, [activeProducts])
+
+  useEffect(() => {
+    if (!hasCustomPriceFilter) {
+      setMinPrice(priceBounds.min)
+      setMaxPrice(priceBounds.max)
     }
-    return DZORA_PRODUCTS
-  }, [hasLoadedApproved, approvedProducts])
+  }, [priceBounds, hasCustomPriceFilter])
+
+  // Query Meilisearch when searchQuery is non-empty for typo tolerance, FR/AR synonyms & ranking
+  useEffect(() => {
+    const q = searchQuery.trim()
+    if (!q) {
+      setMeiliSearchHits(null)
+      return
+    }
+
+    let cancelled = false
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.search.products({
+          q,
+          sort: sortBy,
+          limit: 60,
+        })
+        if (!cancelled && res && Array.isArray(res.hits)) {
+          const mapped: CatalogProduct[] = res.hits.map((h) => ({
+            id: h.id,
+            name: h.name,
+            subtitle: h.subtitle,
+            category: (h.category as CatalogProduct['category']) || 'Électronique',
+            subCategory: h.subcategory,
+            brand: h.brand || 'Dzora',
+            store: h.storeName || 'Boutique Dzora',
+            storeLocation: h.storeLocation || 'Alger',
+            verifiedSeller: h.verifiedSeller ?? true,
+            price: h.price,
+            oldPrice: h.oldPrice,
+            discount: h.discount,
+            rating: h.rating || 4.7,
+            reviews: h.reviewsCount || 0,
+            inStock: h.inStock ?? true,
+            fastDelivery: h.fastDelivery ?? true,
+            cashOnDelivery: h.cashOnDelivery ?? true,
+            image: h.mainImage,
+            slug: h.slug,
+            isBestSeller: h.isBestSeller,
+          }))
+          setMeiliSearchHits(mapped)
+        }
+      } catch {
+        if (!cancelled) {
+          setMeiliSearchHits(null)
+        }
+      }
+    }, 180)
+
+  return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [searchQuery, sortBy])
 
   // Sync when search params change
   useEffect(() => {
@@ -215,22 +320,23 @@ function ProductsPageContent() {
     setSearchQuery('')
     setSelectedCategories([])
     setSelectedSubCategories([])
-    setMinPrice(0)
-    setMaxPrice(50000)
+    setHasCustomPriceFilter(false)
+    setMinPrice(priceBounds.min)
+    setMaxPrice(priceBounds.max)
     setMinRating(null)
     setInStockOnly(false)
     setFastDeliveryOnly(false)
     setVerifiedSellerOnly(false)
     setCashOnDeliveryOnly(false)
     setSortBy('relevance')
-    setCurrentPage(1)
+    setVisibleCount(BATCH_SIZE)
   }
 
   // Active filter count
   const activeFiltersCount =
     (selectedCategories.length > 0 ? 1 : 0) +
     (selectedSubCategories.length > 0 ? 1 : 0) +
-    (minPrice > 0 || maxPrice < 50000 ? 1 : 0) +
+    (minPrice > priceBounds.min || maxPrice < priceBounds.max ? 1 : 0) +
     (minRating !== null ? 1 : 0) +
     (inStockOnly ? 1 : 0) +
     (fastDeliveryOnly ? 1 : 0) +
@@ -240,9 +346,12 @@ function ProductsPageContent() {
 
   // Filtered & Sorted Products
   const filteredProducts = useMemo(() => {
-    return activeProducts.filter((product) => {
-      // Search
-      if (searchQuery.trim()) {
+    const usingMeili = Boolean(searchQuery.trim() && meiliSearchHits !== null)
+    const sourceList = usingMeili ? (meiliSearchHits as CatalogProduct[]) : activeProducts
+
+    return sourceList.filter((product) => {
+      // Fallback substring search only when Meilisearch results are unavailable
+      if (searchQuery.trim() && !usingMeili) {
         const query = searchQuery.toLowerCase().trim()
         const matchesName = product.name.toLowerCase().includes(query)
         const matchesBrand = product.brand.toLowerCase().includes(query)
@@ -339,9 +448,9 @@ function ProductsPageContent() {
     sortBy,
   ])
 
-  // Reset pagination when filters change
+  // Reset infinite scroll batch when filters change
   useEffect(() => {
-    setCurrentPage(1)
+    setVisibleCount(BATCH_SIZE)
   }, [
     searchQuery,
     selectedCategories,
@@ -356,13 +465,42 @@ function ProductsPageContent() {
     sortBy,
   ])
 
-  // Pagination (8 items per page: 2 rows of 4 on desktop)
-  const ITEMS_PER_PAGE = 8
-  const totalPages = Math.ceil(filteredProducts.length / ITEMS_PER_PAGE) || 1
   const displayedProducts = useMemo(() => {
-    const startIndex = (currentPage - 1) * ITEMS_PER_PAGE
-    return filteredProducts.slice(startIndex, startIndex + ITEMS_PER_PAGE)
-  }, [filteredProducts, currentPage])
+    return filteredProducts.slice(0, visibleCount)
+  }, [filteredProducts, visibleCount])
+
+  const hasMoreToShow = visibleCount < filteredProducts.length || dbHasMore
+
+  // Infinite scroll IntersectionObserver
+  useEffect(() => {
+    const sentinel = loadMoreRef.current
+    if (!sentinel || isInitialLoading || !hasMoreToShow) return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          if (visibleCount < filteredProducts.length) {
+            setVisibleCount((prev) => prev + BATCH_SIZE)
+          }
+          if (dbHasMore && !isLoadingMore) {
+            void fetchMoreApproved()
+          }
+        }
+      },
+      { rootMargin: '250px' }
+    )
+
+    observer.observe(sentinel)
+  return () => observer.disconnect()
+  }, [
+    isInitialLoading,
+    hasMoreToShow,
+    visibleCount,
+    filteredProducts.length,
+    dbHasMore,
+    isLoadingMore,
+    fetchMoreApproved,
+  ])
 
   // Handle Add To Cart
   const handleAddToCart = (product: CatalogProduct, e: React.MouseEvent) => {
@@ -421,6 +559,100 @@ function ProductsPageContent() {
       setToastMessage(`« ${product.name} » retiré de vos favoris.`)
       window.setTimeout(() => setToastMessage(null), 2500)
     }
+  }
+
+  const renderPriceRangeControl = () => {
+    const span = Math.max(1, priceBounds.max - priceBounds.min)
+    const minPct = Math.min(100, Math.max(0, ((minPrice - priceBounds.min) / span) * 100))
+    const maxPct = Math.min(100, Math.max(minPct, ((maxPrice - priceBounds.min) / span) * 100))
+    const stepVal = priceBounds.max > 50000 ? 1000 : 500
+
+    return (
+      <>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#102A2A]">
+            Prix (DA)
+          </h3>
+          <span className="text-[11px] font-bold text-[#006B55] tabular-nums">
+            {minPrice.toLocaleString('fr-FR')} – {maxPrice.toLocaleString('fr-FR')} DA
+          </span>
+        </div>
+
+        {/* Dual-thumb range slider */}
+        <div className="relative h-6 flex items-center select-none">
+          <div className="relative h-1.5 w-full rounded-lg bg-[#E3ECE8]">
+            <div
+              className="absolute h-1.5 rounded-lg bg-[#006B55]"
+              style={{
+                left: `${minPct}%`,
+                width: `${Math.max(0, maxPct - minPct)}%`,
+              }}
+            />
+          </div>
+          <input
+            type="range"
+            min={priceBounds.min}
+            max={priceBounds.max}
+            step={stepVal}
+            value={minPrice}
+            onChange={(e) => {
+              const nextMin = Math.min(Number(e.target.value), maxPrice)
+              setHasCustomPriceFilter(true)
+              setMinPrice(nextMin)
+            }}
+            aria-label="Prix minimum"
+            className="pointer-events-none absolute inset-0 h-6 w-full appearance-none bg-transparent [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#006B55] [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:shadow [&::-webkit-slider-thumb]:cursor-pointer [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#006B55] [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:cursor-pointer"
+          />
+          <input
+            type="range"
+            min={priceBounds.min}
+            max={priceBounds.max}
+            step={stepVal}
+            value={maxPrice}
+            onChange={(e) => {
+              const nextMax = Math.max(Number(e.target.value), minPrice)
+              setHasCustomPriceFilter(true)
+              setMaxPrice(nextMax)
+            }}
+            aria-label="Prix maximum"
+            className="pointer-events-none absolute inset-0 h-6 w-full appearance-none bg-transparent [&::-webkit-slider-thumb]:pointer-events-auto [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-[#006B55] [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:shadow [&::-webkit-slider-thumb]:cursor-pointer [&::-moz-range-thumb]:pointer-events-auto [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-[#006B55] [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:cursor-pointer"
+          />
+        </div>
+
+        <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <label className="text-[10px] font-medium text-[#71827D]">Min (DA)</label>
+            <input
+              type="number"
+              min={priceBounds.min}
+              max={maxPrice}
+              value={minPrice}
+              onChange={(e) => {
+                const val = Math.max(priceBounds.min, Math.min(maxPrice, Number(e.target.value) || 0))
+                setHasCustomPriceFilter(true)
+                setMinPrice(val)
+              }}
+              className="mt-0.5 h-8 w-full rounded-lg border border-[#CFE0DA] bg-[#F7FAF9] px-2 text-xs font-bold text-[#102A2A] outline-none focus:border-[#006B55]"
+            />
+          </div>
+          <div>
+            <label className="text-[10px] font-medium text-[#71827D]">Max (DA)</label>
+            <input
+              type="number"
+              min={minPrice}
+              max={priceBounds.max}
+              value={maxPrice}
+              onChange={(e) => {
+                const val = Math.max(minPrice, Math.min(priceBounds.max, Number(e.target.value) || 0))
+                setHasCustomPriceFilter(true)
+                setMaxPrice(val)
+              }}
+              className="mt-0.5 h-8 w-full rounded-lg border border-[#CFE0DA] bg-[#F7FAF9] px-2 text-xs font-bold text-[#102A2A] outline-none focus:border-[#006B55]"
+            />
+          </div>
+        </div>
+      </>
+    )
   }
 
   return (
@@ -566,44 +798,7 @@ function ProductsPageContent() {
 
               {/* FILTER GROUP 2: Prix (DA) */}
               <div className="mb-6 border-b border-[#F0F5F2] pb-5">
-                <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#102A2A]">
-                    Prix (DA)
-                  </h3>
-                  <span className="text-[11px] font-bold text-[#006B55]">
-                    {maxPrice.toLocaleString()} DA
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={50000}
-                  step={1000}
-                  value={maxPrice}
-                  onChange={(e) => setMaxPrice(Number(e.target.value))}
-                  aria-label="Prix maximum"
-                  className="h-1.5 w-full cursor-pointer accent-[#006B55] bg-[#E3ECE8] rounded-lg"
-                />
-                <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <label className="text-[10px] font-medium text-[#71827D]">Min (DA)</label>
-                    <input
-                      type="number"
-                      value={minPrice}
-                      onChange={(e) => setMinPrice(Math.max(0, Number(e.target.value)))}
-                      className="mt-0.5 h-8 w-full rounded-lg border border-[#CFE0DA] bg-[#F7FAF9] px-2 text-xs font-bold text-[#102A2A] outline-none focus:border-[#006B55]"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-medium text-[#71827D]">Max (DA)</label>
-                    <input
-                      type="number"
-                      value={maxPrice}
-                      onChange={(e) => setMaxPrice(Math.min(100000, Number(e.target.value)))}
-                      className="mt-0.5 h-8 w-full rounded-lg border border-[#CFE0DA] bg-[#F7FAF9] px-2 text-xs font-bold text-[#102A2A] outline-none focus:border-[#006B55]"
-                    />
-                  </div>
-                </div>
+                {renderPriceRangeControl()}
               </div>
 
               {/* FILTER GROUP 3: Évaluation */}
@@ -860,20 +1055,41 @@ function ProductsPageContent() {
               )}
             </div>
 
-            {/* PRODUCT GRID */}
-            {displayedProducts.length > 0 ? (
+            {/* PRODUCT GRID / INITIAL SKELETON */}
+            {isInitialLoading ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 animate-pulse">
+                {[...Array(8)].map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="flex flex-col overflow-hidden rounded-2xl border border-[#E5EEEB] bg-white"
+                  >
+                    <div className="aspect-[4/3] w-full bg-[#EEF4F1]" />
+                    <div className="p-4 space-y-3">
+                      <div className="h-3 w-16 rounded bg-[#EAEFEF]" />
+                      <div className="h-4 w-full rounded bg-[#DCE8E3]" />
+                      <div className="h-4 w-2/3 rounded bg-[#DCE8E3]" />
+                      <div className="h-3 w-28 rounded bg-[#EAEFEF]" />
+                      <div className="pt-3 border-t border-[#F0F5F2] flex items-center justify-between">
+                        <div className="h-5 w-24 rounded bg-[#DCE8E3]" />
+                        <div className="size-8 rounded-xl bg-[#E7F2EF]" />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : displayedProducts.length > 0 ? (
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
                 {displayedProducts.map((product) => {
                   const isLiked = isFavorite(product.id)
                   const isAdded = Boolean(addedItems[product.id])
 
-                  return (
+  return (
                     <article
                       key={product.id}
                       className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-[#E5EEEB] bg-white transition-all duration-300 hover:-translate-y-1 hover:border-[#B9D8D0] hover:shadow-[0_12px_30px_rgba(0,107,85,0.08)]"
                     >
                       {/* Product Image Box */}
-                      <div className="relative aspect-square overflow-hidden bg-[#F4F8F6] p-4 sm:p-5">
+                      <div className="relative aspect-square overflow-hidden bg-[#F4F8F6] p-0">
                         {product.discount && (
                           <span className="absolute left-3 top-3 z-10 rounded-md bg-[#E53935] px-2 py-0.5 text-[10px] font-bold text-white shadow-2xs">
                             {product.discount}
@@ -897,12 +1113,12 @@ function ProductsPageContent() {
                         <Link
                           href={`/products/${product.slug}`}
                           aria-label={`Voir ${product.name}`}
-                          className="flex size-full items-center justify-center"
+                          className="block size-full"
                         >
                           <img
                             src={product.image}
                             alt={product.name}
-                            className="size-full object-contain mix-blend-multiply transition-transform duration-500 group-hover:scale-105"
+                            className="size-full object-cover transition-transform duration-500 group-hover:scale-105"
                           />
                         </Link>
                       </div>
@@ -1002,46 +1218,47 @@ function ProductsPageContent() {
               </div>
             )}
 
-            {/* PAGINATION */}
-            {totalPages > 1 && (
-              <div className="mt-10 flex items-center justify-center gap-1 sm:gap-2">
-                <button
-                  type="button"
-                  disabled={currentPage === 1}
-                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="rounded-xl border border-[#CFE0DA] bg-white px-3 py-2 text-xs font-bold text-[#102A2A] transition disabled:opacity-40 disabled:cursor-not-allowed hover:border-[#006B55] hover:text-[#006B55]"
-                >
-                  Précédent
-                </button>
+            {/* INFINITE SCROLL SENTINEL & LOADING MORE INDICATOR */}
+            {!isInitialLoading && displayedProducts.length > 0 && (
+              <div ref={loadMoreRef} className="mt-10 flex flex-col items-center justify-center gap-4">
+                {isLoadingMore && (
+                  <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 animate-pulse">
+                    {[...Array(4)].map((_, idx) => (
+                      <div
+                        key={idx}
+                        className="flex flex-col overflow-hidden rounded-2xl border border-[#E5EEEB] bg-white"
+                      >
+                        <div className="aspect-[4/3] w-full bg-[#EEF4F1]" />
+                        <div className="p-4 space-y-2.5">
+                          <div className="h-4 w-3/4 rounded bg-[#DCE8E3]" />
+                          <div className="h-4 w-1/2 rounded bg-[#EAEFEF]" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
-                {[...Array(totalPages)].map((_, idx) => {
-                  const pageNum = idx + 1
-                  const isActive = pageNum === currentPage
-
-                  return (
-                    <button
-                      key={pageNum}
-                      type="button"
-                      onClick={() => setCurrentPage(pageNum)}
-                      className={`grid size-9 place-items-center rounded-xl text-xs font-bold transition cursor-pointer ${
-                        isActive
-                          ? 'bg-[#006B55] text-white shadow-xs'
-                          : 'border border-[#CFE0DA] bg-white text-[#102A2A] hover:border-[#006B55] hover:text-[#006B55]'
-                      }`}
-                    >
-                      {pageNum}
-                    </button>
-                  )
-                })}
-
-                <button
-                  type="button"
-                  disabled={currentPage === totalPages}
-                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="rounded-xl border border-[#CFE0DA] bg-white px-3 py-2 text-xs font-bold text-[#102A2A] transition disabled:opacity-40 disabled:cursor-not-allowed hover:border-[#006B55] hover:text-[#006B55]"
-                >
-                  Suivant
-                </button>
+                {hasMoreToShow ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (visibleCount < filteredProducts.length) {
+                        setVisibleCount((prev) => prev + BATCH_SIZE)
+                      }
+                      if (dbHasMore && !isLoadingMore) {
+                        void fetchMoreApproved()
+                      }
+                    }}
+                    disabled={isLoadingMore}
+                    className="inline-flex items-center gap-2 rounded-xl border border-[#BBDDD4] bg-[#E7F2EF] px-5 py-2.5 text-xs font-bold text-[#006B55] transition hover:bg-[#d5eae4] cursor-pointer disabled:opacity-60"
+                  >
+                    {isLoadingMore ? 'Chargement de plus de produits…' : 'Charger plus de produits'}
+                  </button>
+                ) : (
+                  <p className="text-xs font-semibold text-[#71827D]">
+                    Vous avez parcouru tous les {filteredProducts.length} produit{filteredProducts.length > 1 ? 's' : ''} disponibles
+                  </p>
+                )}
               </div>
             )}
           </main>
@@ -1098,24 +1315,8 @@ function ProductsPageContent() {
               </div>
 
               {/* Price */}
-              <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#102A2A]">
-                    Prix max (DA)
-                  </h4>
-                  <span className="text-xs font-bold text-[#006B55]">
-                    {maxPrice.toLocaleString()} DA
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={50000}
-                  step={1000}
-                  value={maxPrice}
-                  onChange={(e) => setMaxPrice(Number(e.target.value))}
-                  className="h-1.5 w-full accent-[#006B55]"
-                />
+              <div className="border-b border-[#F0F5F2] pb-4">
+                {renderPriceRangeControl()}
               </div>
 
               {/* Évaluation */}

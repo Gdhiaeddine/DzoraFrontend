@@ -31,7 +31,12 @@ import {
   User,
 } from 'lucide-react'
 import { useSellerDashboard } from '@/components/seller-layout-shell'
-import { getClientOrders, type ClientOrder } from '@/lib/client-account'
+import {
+  getClientOrders,
+  updateClientOrderStatusInStorage,
+  type ClientOrder,
+} from '@/lib/client-account'
+import { api } from '@/lib/api'
 
 export type OrderStatus = 'to_confirm' | 'preparing' | 'shipped' | 'delivered' | 'cancelled'
 
@@ -220,12 +225,20 @@ export function SellerOrdersManager({ storeName, storeSlug }: SellerOrdersManage
 
   // Update order status and persist
   const handleUpdateStatus = (orderId: string, newStatus: OrderStatus) => {
+    const targetOrder = orders.find((o) => o.orderId === orderId)
+    const shouldRecordCodSale =
+      newStatus === 'delivered' &&
+      targetOrder &&
+      targetOrder.paymentMethod === 'COD' &&
+      !(targetOrder as any).saleRecorded
+
     const updated = orders.map((o) =>
       o.orderId === orderId
         ? {
             ...o,
             status: newStatus,
             statusLabel: STATUS_LABELS[newStatus],
+            ...(shouldRecordCodSale ? { saleRecorded: true } : {}),
           }
         : o
     )
@@ -235,10 +248,35 @@ export function SellerOrdersManager({ storeName, storeSlug }: SellerOrdersManage
     if (typeof window !== 'undefined') {
       try {
         localStorage.setItem(`dzora_seller_orders_${storeSlug}`, JSON.stringify(updated))
+        const clientStatusMap: Record<OrderStatus, ClientOrder['status']> = {
+          to_confirm: 'PENDING',
+          preparing: 'CONFIRMED',
+          shipped: 'SHIPPED',
+          delivered: 'DELIVERED',
+          cancelled: 'CANCELLED',
+        }
+        updateClientOrderStatusInStorage(
+          orderId,
+          clientStatusMap[newStatus],
+          STATUS_LABELS[newStatus]
+        )
         window.dispatchEvent(new Event('dzora-seller-orders-updated'))
       } catch {
         // Storage fallback
       }
+    }
+
+    if (shouldRecordCodSale && targetOrder.items?.length) {
+      void api.seller
+        .recordProductSale(
+          targetOrder.items.map((it: any) => ({
+            productId: it.productId || it.id,
+            slug: it.slug,
+            name: it.name,
+            quantity: it.quantity || 1,
+          }))
+        )
+        .catch(() => {})
     }
 
     if (selectedOrder && selectedOrder.orderId === orderId) {
@@ -456,6 +494,57 @@ export function SellerOrdersManager({ storeName, storeSlug }: SellerOrdersManage
       </html>
     `)
     printWindow.document.close()
+  }
+
+  if (isLoading) {
+    return (
+      <div className="w-full space-y-6 animate-pulse">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+          <div className="space-y-2">
+            <div className="h-3.5 w-36 rounded bg-[#DCE8E3]" />
+            <div className="h-8 w-64 rounded-xl bg-[#DCE8E3]" />
+            <div className="h-3.5 w-80 max-w-full rounded bg-[#EAEFEF]" />
+          </div>
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-28 rounded-xl bg-[#EAEFEF]" />
+            <div className="h-9 w-32 rounded-xl bg-[#E7F2EF]" />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 md:gap-5 w-full">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="rounded-2xl border border-[#DCE8E3] bg-white p-5 sm:p-6 space-y-4">
+              <div className="flex justify-between items-center">
+                <div className="h-3 w-24 rounded bg-[#EAEFEF]" />
+                <div className="size-9 rounded-xl bg-[#E7F2EF]" />
+              </div>
+              <div className="space-y-2">
+                <div className="h-8 w-28 rounded-lg bg-[#DCE8E3]" />
+                <div className="h-3 w-36 rounded bg-[#EAEFEF]" />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="rounded-2xl border border-[#DCE8E3] bg-white p-5 space-y-4">
+          <div className="flex gap-2">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="h-8 w-24 rounded-xl bg-[#EAEFEF]" />
+            ))}
+          </div>
+          <div className="space-y-3 pt-2">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="flex items-center justify-between gap-4 py-3 border-t border-[#F0F5F3]">
+                <div className="h-4 w-28 rounded bg-[#DCE8E3]" />
+                <div className="h-4 w-36 rounded bg-[#EAEFEF]" />
+                <div className="h-4 w-24 rounded bg-[#DCE8E3]" />
+                <div className="h-6 w-20 rounded-full bg-[#E7F2EF]" />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (

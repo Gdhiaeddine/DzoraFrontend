@@ -426,6 +426,7 @@ async function request<T>(
     ...options,
     headers,
     credentials: 'include',
+    cache: options.cache || 'no-store',
   };
 
   try {
@@ -458,6 +459,45 @@ async function request<T>(
   } catch (err: any) {
     throw err;
   }
+}
+
+/**
+ * Sends large product payloads (multi-image + compressed video) directly to the backend
+ * when running locally to bypass Next.js rewrite proxy body-size/timeout limits.
+ */
+async function sendProductPayload(
+  method: 'GET' | 'POST' | 'PATCH',
+  endpoint: string,
+  data?: any,
+): Promise<any> {
+  const directBase =
+    process.env.NEXT_PUBLIC_API_URL ||
+    (typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+      ? `${window.location.protocol}//${window.location.hostname}:3001`
+      : '');
+  if (directBase) {
+    try {
+      const token = getAccessToken();
+      const res = await fetch(`${directBase}${endpoint}`, {
+        method,
+        headers: {
+          ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {}),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        credentials: 'include',
+        cache: 'no-store',
+        ...(method !== 'GET' && data !== undefined ? { body: JSON.stringify(data) } : {}),
+      });
+      if (res.ok) return res.json();
+    } catch {
+      // Fallback to relative proxy
+    }
+  }
+  return request<any>(endpoint, {
+    method,
+    ...(method !== 'GET' && data !== undefined ? { body: JSON.stringify(data) } : {}),
+  });
 }
 
 export const api = {
@@ -826,25 +866,93 @@ export const api = {
     },
 
     createProductBackend: async (data: any) => {
-      return request<any>('/api/v1/seller/products', {
-        method: 'POST',
-        body: JSON.stringify(data),
-      });
+      return sendProductPayload('POST', '/api/v1/seller/products', data);
+    },
+
+    updateProductBackend: async (id: string, data: any) => {
+      return sendProductPayload('PATCH', `/api/v1/seller/products/${encodeURIComponent(id)}`, data);
     },
 
     getProductsBackend: async (slug?: string) => {
       const qs = slug ? `?slug=${encodeURIComponent(slug)}` : '';
-      return request<any[]>(`/api/v1/seller/products${qs}`);
+      return sendProductPayload('GET', `/api/v1/seller/products${qs}`);
+    },
+
+    getProductByIdBackend: async (id: string) => {
+      return sendProductPayload('GET', `/api/v1/seller/products/${encodeURIComponent(id)}`);
     },
 
     getApprovedProductsBackend: async () => {
-      return request<any[]>('/api/v1/seller/products/approved');
+      return sendProductPayload('GET', '/api/v1/seller/products/approved');
+    },
+
+    getApprovedProductsPaginated: async (params: {
+      limit?: number;
+      offset?: number;
+      q?: string;
+      category?: string;
+      sort?: string;
+    }) => {
+      const qs = new URLSearchParams({ paginated: 'true' });
+      if (params.limit !== undefined) qs.set('limit', String(params.limit));
+      if (params.offset !== undefined) qs.set('offset', String(params.offset));
+      if (params.q) qs.set('q', params.q);
+      if (params.category) qs.set('category', params.category);
+      if (params.sort) qs.set('sort', params.sort);
+      return sendProductPayload('GET', `/api/v1/seller/products/approved?${qs.toString()}`) as Promise<{
+        items: any[];
+        total: number;
+        limit: number;
+        offset: number;
+        hasMore: boolean;
+      }>;
     },
 
     syncProductsBackend: async (products: any[]) => {
       return request<any>('/api/v1/seller/products/sync', {
         method: 'POST',
         body: JSON.stringify({ products }),
+      });
+    },
+
+    recordProductSale: async (
+      items: Array<{ productId?: string; slug?: string; name?: string; quantity?: number }>,
+    ) => {
+      return request<{ updatedCount: number }>('/api/v1/seller/products/record-sale', {
+        method: 'POST',
+        body: JSON.stringify({ items }),
+      });
+    },
+
+    getProductReviews: async (productId: string) => {
+      return request<{
+        reviews: Array<{
+          id: string;
+          userId?: string;
+          authorName: string;
+          rating: number;
+          title: string;
+          comment: string;
+          verifiedPurchase: boolean;
+          createdAt: string;
+        }>;
+        rating: number;
+        reviewsCount: number;
+      }>(`/api/v1/seller/products/${encodeURIComponent(productId)}/reviews`);
+    },
+
+    addProductReview: async (
+      productId: string,
+      data: { rating: number; title?: string; comment: string; authorName?: string },
+    ) => {
+      return request<{
+        review: any;
+        reviews: any[];
+        rating: number;
+        reviewsCount: number;
+      }>(`/api/v1/seller/products/${encodeURIComponent(productId)}/reviews`, {
+        method: 'POST',
+        body: JSON.stringify(data),
       });
     },
 
@@ -1149,7 +1257,7 @@ export const api = {
       if (params?.status) q.set('status', params.status);
       if (params?.search) q.set('search', params.search);
       const qs = q.toString() ? `?${q.toString()}` : '';
-      return request<any[]>(`/api/v1/admin/sellers/products${qs}`);
+      return sendProductPayload('GET', `/api/v1/admin/sellers/products${qs}`);
     },
 
     moderateProductBackend: async (
@@ -1157,17 +1265,44 @@ export const api = {
       data: { status: 'APPROVED' | 'REJECTED'; rejectionReason?: string },
     ) => {
       try {
-        return await request<any>(`/api/v1/admin/sellers/products/${productId}/status`, {
-          method: 'PATCH',
-          body: JSON.stringify(data),
-        });
+        return await sendProductPayload(
+          'PATCH',
+          `/api/v1/admin/sellers/products/${encodeURIComponent(productId)}/status`,
+          data,
+        );
       } catch {
         // Fallback to direct resilient endpoint ensuring PostgreSQL is ALWAYS updated
-        return await request<any>(`/api/v1/seller/products/${productId}/status`, {
-          method: 'PATCH',
-          body: JSON.stringify(data),
-        });
+        return await sendProductPayload(
+          'PATCH',
+          `/api/v1/seller/products/${encodeURIComponent(productId)}/status`,
+          data,
+        );
       }
+    },
+
+    setProductVerifiedBackend: async (productId: string, isVerified: boolean) => {
+      return await sendProductPayload(
+        'PATCH',
+        `/api/v1/admin/sellers/products/${encodeURIComponent(productId)}/verified`,
+        { isVerified },
+      );
+    },
+
+    setProductOfferCountdownBackend: async (
+      productId: string,
+      offerCountdown: {
+        enabled: boolean;
+        mode: 'NONE' | 'DURATION' | 'ALWAYS';
+        durationHours?: number;
+        endsAt?: string;
+        label?: string;
+      },
+    ) => {
+      return await sendProductPayload(
+        'PATCH',
+        `/api/v1/admin/sellers/products/${encodeURIComponent(productId)}/offer-countdown`,
+        { offerCountdown },
+      );
     },
 
     products: {
@@ -1180,6 +1315,81 @@ export const api = {
       reject: async (storeSlug: string, productId: string, reason: string, reviewerName?: string) => {
         return sellerProductsService.adminRejectProduct(storeSlug, productId, reason, reviewerName);
       },
+    },
+  },
+
+  search: {
+    products: async (params: {
+      q?: string;
+      category?: string;
+      subcategory?: string;
+      minPrice?: number;
+      maxPrice?: number;
+      minRating?: number;
+      inStock?: boolean;
+      fastDelivery?: boolean;
+      cashOnDelivery?: boolean;
+      verifiedSeller?: boolean;
+      sort?: 'relevance' | 'price-asc' | 'price-desc' | 'rating' | 'best-sellers';
+      limit?: number;
+      offset?: number;
+    }) => {
+      const q = new URLSearchParams();
+      if (params.q !== undefined && params.q !== '') q.set('q', params.q);
+      if (params.category) q.set('category', params.category);
+      if (params.subcategory) q.set('subcategory', params.subcategory);
+      if (params.minPrice !== undefined) q.set('minPrice', String(params.minPrice));
+      if (params.maxPrice !== undefined) q.set('maxPrice', String(params.maxPrice));
+      if (params.minRating !== undefined) q.set('minRating', String(params.minRating));
+      if (params.inStock) q.set('inStock', 'true');
+      if (params.fastDelivery) q.set('fastDelivery', 'true');
+      if (params.cashOnDelivery) q.set('cashOnDelivery', 'true');
+      if (params.verifiedSeller) q.set('verifiedSeller', 'true');
+      if (params.sort) q.set('sort', params.sort);
+      if (params.limit !== undefined) q.set('limit', String(params.limit));
+      if (params.offset !== undefined) q.set('offset', String(params.offset));
+      const qs = q.toString() ? `?${q.toString()}` : '';
+      return request<{
+        hits: Array<{
+          id: string;
+          name: string;
+          slug: string;
+          subtitle?: string;
+          description?: string;
+          category: string;
+          subcategory?: string;
+          brand: string;
+          storeName: string;
+          storeSlug: string;
+          storeLocation: string;
+          verifiedSeller: boolean;
+          price: number;
+          oldPrice?: number;
+          discount?: string;
+          rating: number;
+          reviewsCount: number;
+          salesCount: number;
+          stock: number;
+          inStock: boolean;
+          fastDelivery: boolean;
+          cashOnDelivery: boolean;
+          isBestSeller: boolean;
+          mainImage: string;
+          sku: string;
+          status: string;
+          _formatted?: {
+            name?: string;
+            brand?: string;
+            category?: string;
+            storeName?: string;
+          };
+          _rankingScore?: number;
+        }>;
+        estimatedTotalHits: number;
+        processingTimeMs: number;
+        query: string;
+        engine: 'meilisearch' | 'fallback';
+      }>(`/api/v1/search/products${qs}`);
     },
   },
 };

@@ -331,8 +331,37 @@ export default function AdminUtilisateursPage() {
           {/* ========================================================= */}
           {/* ROW 2: FILTERS & CONTROLS TOOLBAR                         */}
           {/* ========================================================= */}
-          <div className="bg-white rounded-2xl p-4 border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
+          <div className="bg-white rounded-2xl p-4 border border-[#DCE8E3] shadow-[0_2px_10px_rgba(16,42,42,0.03)] flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1">
+              {/* Search input */}
+              <div className="relative flex-1 min-w-[220px] max-w-md">
+                <Search
+                  size={15}
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#71827D] pointer-events-none"
+                />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Rechercher par nom, email ou téléphone…"
+                  aria-label="Rechercher un utilisateur"
+                  className="w-full h-9 pl-9 pr-8 rounded-xl border border-[#DCE8E3] bg-[#F7FAF9] text-xs font-medium text-[#102A2A] placeholder:text-[#889B95] outline-none focus:border-[#006B55] focus:bg-white focus:ring-2 focus:ring-[#006B55]/15 transition"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('')
+                      setPage(1)
+                    }}
+                    aria-label="Effacer la recherche"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#71827D] hover:text-[#102A2A] cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+
               {/* Role filter (Excluding Courier) */}
               <div className="flex items-center gap-1.5 text-xs">
                 <span className="font-bold text-[#60716F]">Rôle :</span>

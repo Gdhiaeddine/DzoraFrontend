@@ -35,7 +35,13 @@ import {
   Play,
   RotateCcw,
 } from 'lucide-react'
-import { SellerProductItem, CreateProductInput } from '@/lib/seller-products-service'
+import {
+  SellerProductItem,
+  CreateProductInput,
+  OfferCountdownMode,
+  ProductColorVariant,
+  ProductOptionVariant,
+} from '@/lib/seller-products-service'
 import {
   commissionService,
   SellerPlanTier,
@@ -79,6 +85,16 @@ export function SellerProductEditor({
 }: SellerProductEditorProps) {
   const isEditing = Boolean(initialProduct)
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const replaceFileInputRef = useRef<HTMLInputElement>(null)
+  const [replaceImageIndex, setReplaceImageIndex] = useState<number | null>(null)
+
+  const resolveInitialImages = (prod?: SellerProductItem | null): string[] => {
+    if (!prod) return []
+    if (Array.isArray(prod.images) && prod.images.length > 0) {
+      return prod.images.filter((img) => typeof img === 'string' && img.trim().length > 0)
+    }
+    return prod.mainImage ? [prod.mainImage] : []
+  }
 
   // Form State (Defaulting to empty for fresh creation)
   const [name, setName] = useState(initialProduct?.name || '')
@@ -98,6 +114,19 @@ export function SellerProductEditor({
   const [costPrice, setCostPrice] = useState(
     initialProduct?.costPrice ? String(initialProduct.costPrice) : ''
   )
+  const [countdownMode, setCountdownMode] = useState<OfferCountdownMode>(
+    initialProduct?.offerCountdown?.enabled
+      ? initialProduct.offerCountdown.mode || 'NONE'
+      : 'NONE'
+  )
+  const [countdownHours, setCountdownHours] = useState(
+    initialProduct?.offerCountdown?.durationHours
+      ? String(initialProduct.offerCountdown.durationHours)
+      : '24'
+  )
+  const [countdownLabel, setCountdownLabel] = useState(
+    initialProduct?.offerCountdown?.label || 'Offre promotionnelle limitée'
+  )
 
   const [stock, setStock] = useState(initialProduct ? String(initialProduct.stock) : '')
   const [lowStockAlert, setLowStockAlert] = useState(
@@ -108,13 +137,62 @@ export function SellerProductEditor({
   const [weightKg, setWeightKg] = useState(
     initialProduct?.weightKg ? String(initialProduct.weightKg) : ''
   )
+  const [colorVariants, setColorVariants] = useState<ProductColorVariant[]>(
+    Array.isArray(initialProduct?.colorVariants) ? initialProduct.colorVariants : []
+  )
+  const [optionVariants, setOptionVariants] = useState<ProductOptionVariant[]>(
+    Array.isArray(initialProduct?.optionVariants) ? initialProduct.optionVariants : []
+  )
+  const [optionGroupName, setOptionGroupName] = useState(
+    initialProduct?.optionVariants?.[0]?.groupName || 'Option'
+  )
 
   // Image Upload & Compression state (Max 10 images)
-  const [images, setImages] = useState<string[]>(initialProduct?.images || [])
+  const [images, setImages] = useState<string[]>(resolveInitialImages(initialProduct))
   const [isCompressing, setIsCompressing] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+
+  // Re-sync form state whenever initialProduct changes (e.g. re-entering ?edit=...)
+  useEffect(() => {
+    if (!initialProduct) return
+    setName(initialProduct.name || '')
+    setDescription(initialProduct.description || '')
+    setCategory(initialProduct.category || '')
+    setSubcategory(initialProduct.subcategory || '')
+    setBrand(initialProduct.brand || '')
+    setNetPrice(String((initialProduct as any).sellerNetPrice || initialProduct.price || ''))
+    setCompareAtPrice(initialProduct.compareAtPrice ? String(initialProduct.compareAtPrice) : '')
+    setCostPrice(initialProduct.costPrice ? String(initialProduct.costPrice) : '')
+    setCountdownMode(
+      initialProduct.offerCountdown?.enabled
+        ? initialProduct.offerCountdown.mode || 'NONE'
+        : 'NONE'
+    )
+    setCountdownHours(
+      initialProduct.offerCountdown?.durationHours
+        ? String(initialProduct.offerCountdown.durationHours)
+        : '24'
+    )
+    setCountdownLabel(initialProduct.offerCountdown?.label || 'Offre promotionnelle limitée')
+    setStock(String(initialProduct.stock ?? ''))
+    setLowStockAlert(initialProduct.lowStockAlert ? String(initialProduct.lowStockAlert) : '')
+    setSku(initialProduct.sku || '')
+    setBarcode(initialProduct.barcode || '')
+    setWeightKg(initialProduct.weightKg ? String(initialProduct.weightKg) : '')
+    setColorVariants(
+      Array.isArray(initialProduct.colorVariants) ? initialProduct.colorVariants : []
+    )
+    setOptionVariants(
+      Array.isArray(initialProduct.optionVariants) ? initialProduct.optionVariants : []
+    )
+    setOptionGroupName(initialProduct.optionVariants?.[0]?.groupName || 'Option')
+    setImages(resolveInitialImages(initialProduct))
+    setVideo(initialProduct.video || null)
+    setVideoThumbnail(initialProduct.videoThumbnail || null)
+    setVideoDuration(initialProduct.videoDuration)
+  }, [initialProduct])
 
   // Video Upload & Compression state (Max 1 video)
   const videoInputRef = useRef<HTMLInputElement>(null)
@@ -350,6 +428,35 @@ export function SellerProductEditor({
     })
   }
 
+  const handleTriggerReplaceImage = (index: number) => {
+    setReplaceImageIndex(index)
+    if (replaceFileInputRef.current) {
+      replaceFileInputRef.current.value = ''
+      replaceFileInputRef.current.click()
+    }
+  }
+
+  const handleReplaceImageFile = async (files: FileList | null) => {
+    if (!files || files.length === 0 || replaceImageIndex === null) return
+    const targetIdx = replaceImageIndex
+    setIsCompressing(true)
+    setFormError(null)
+    try {
+      const [compressed] = await compressMultipleImages([files[0]], {
+        maxDimension: 1400,
+        quality: 0.82,
+      })
+      if (compressed) {
+        setImages((prev) => prev.map((img, i) => (i === targetIdx ? compressed : img)))
+      }
+    } catch (err: any) {
+      setFormError(err?.message || 'Erreur lors du remplacement de la photo.')
+    } finally {
+      setIsCompressing(false)
+      setReplaceImageIndex(null)
+    }
+  }
+
   // Video processing handlers
   const handleVideoFile = async (file: File) => {
     if (!file) return
@@ -444,16 +551,86 @@ export function SellerProductEditor({
 
     setIsSubmitting(true)
     try {
+      const parsedHours = Math.max(1, Number(countdownHours) || 24)
+      const prevCountdown = initialProduct?.offerCountdown
+      const canKeepExistingEnd =
+        countdownMode === 'DURATION' &&
+        prevCountdown?.mode === 'DURATION' &&
+        prevCountdown?.endsAt &&
+        prevCountdown?.durationHours === parsedHours &&
+        new Date(prevCountdown.endsAt).getTime() > Date.now()
+
+      const offerCountdownPayload =
+        countdownMode === 'NONE'
+          ? { enabled: false, mode: 'NONE' as const }
+          : countdownMode === 'ALWAYS'
+          ? {
+              enabled: true,
+              mode: 'ALWAYS' as const,
+              label: countdownLabel.trim() || undefined,
+            }
+          : {
+              enabled: true,
+              mode: 'DURATION' as const,
+              durationHours: parsedHours,
+              endsAt: canKeepExistingEnd
+                ? prevCountdown.endsAt
+                : new Date(Date.now() + parsedHours * 3600 * 1000).toISOString(),
+              label: countdownLabel.trim() || undefined,
+            }
+
+      const cleanedColors: ProductColorVariant[] = colorVariants
+        .filter((c) => c.name.trim().length > 0)
+        .map((c) => {
+          const attributedOpts = optionVariants.filter(
+            (o) => o.value.trim().length > 0 && o.colorName === c.name.trim()
+          )
+          const qty =
+            attributedOpts.length > 0
+              ? attributedOpts.reduce((acc, o) => acc + Math.max(0, Number(o.quantity) || 0), 0)
+              : Math.max(0, Number(c.quantity) || 0)
+          return {
+            id: c.id,
+            name: c.name.trim(),
+            hex: c.hex || '#111827',
+            quantity: qty,
+          }
+        })
+
+      const cleanedOptions: ProductOptionVariant[] = optionVariants
+        .filter((o) => o.value.trim().length > 0)
+        .map((o) => ({
+          id: o.id,
+          groupName: (o.groupName || optionGroupName || 'Option').trim(),
+          value: o.value.trim(),
+          colorName: o.colorName?.trim() || undefined,
+          quantity: Math.max(0, Number(o.quantity) || 0),
+          priceDelta: Number(o.priceDelta) || 0,
+        }))
+
+      const hasVariants = cleanedColors.length > 0 || cleanedOptions.length > 0
+      const computedStock = hasVariants
+        ? cleanedOptions.reduce((sum, o) => sum + o.quantity, 0) +
+          cleanedColors
+            .filter((c) => !cleanedOptions.some((o) => o.colorName === c.name))
+            .reduce((sum, c) => sum + c.quantity, 0)
+        : Number(stock) >= 0
+        ? Number(stock)
+        : 0
+
       const payload: any = {
         name: name.trim(),
         description: description.trim(),
         category,
         subcategory: subcategory.trim() || undefined,
-        brand: brand.trim() || storeName,
+        brand: brand.trim(),
         price: finalClientPrice || numNetPrice,
         compareAtPrice: numCompare > 0 ? numCompare : undefined,
         costPrice: numCost > 0 ? numCost : undefined,
-        stock: Number(stock) >= 0 ? Number(stock) : 0,
+        offerCountdown: offerCountdownPayload,
+        colorVariants: cleanedColors,
+        optionVariants: cleanedOptions,
+        stock: computedStock,
         lowStockAlert: Number(lowStockAlert) || 5,
         sku: sku.trim(),
         barcode: barcode.trim() || undefined,
@@ -666,7 +843,7 @@ export function SellerProductEditor({
                     type="text"
                     value={brand}
                     onChange={(e) => setBrand(e.target.value)}
-                    placeholder="Ex : Samsung"
+                    placeholder="Ex : Samsung (optionnel, laisser vide si sans marque)"
                     className="w-full h-10 px-3.5 rounded-xl border border-[#DCE8E3] bg-[#F7FAF9] font-medium text-[#102A2A] outline-none focus:border-[#006B55] focus:bg-white transition"
                   />
                 </div>
@@ -840,6 +1017,20 @@ export function SellerProductEditor({
                           </button>
                         )}
 
+                        {/* Replace / Change image button */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleTriggerReplaceImage(idx)
+                          }}
+                          className="absolute bottom-2 left-2 inline-flex items-center gap-1 rounded-md bg-white/95 backdrop-blur-xs px-2 py-1 text-[9px] font-bold text-[#006B55] opacity-0 group-hover:opacity-100 transition hover:bg-white shadow-xs cursor-pointer"
+                          title="Changer cette photo"
+                        >
+                          <RotateCcw size={10} />
+                          <span>Changer</span>
+                        </button>
+
                         {/* Delete button */}
                         <button
                           type="button"
@@ -855,6 +1046,15 @@ export function SellerProductEditor({
                       </div>
                     ))}
                   </div>
+
+                  {/* Hidden file input for replacing a single photo */}
+                  <input
+                    ref={replaceFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => handleReplaceImageFile(e.target.files)}
+                    className="hidden"
+                  />
                 </div>
               )}
             </div>
@@ -997,6 +1197,325 @@ export function SellerProductEditor({
                       Formats acceptés : MP4, WebM, MOV · Durée max conseillée : 60s · Compression automatique fluide 720p
                     </p>
                   </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Card 2B: Couleurs & Options (Optionnel) */}
+          <div className="bg-white rounded-2xl border border-[#DCE8E3] p-5 sm:p-6 shadow-[0_2px_10px_rgba(16,42,42,0.02)] space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8F0ED]">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-[#E7F2EF] text-[#006B55]">
+                  <SlidersHorizontal size={16} />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-[#102A2A] font-display">
+                    Couleurs & Options (Optionnel)
+                  </h3>
+                  <p className="text-[11px] text-[#71827D]">
+                    Laissez vide pour un produit simple : aucun sélecteur ne sera affiché au client.
+                  </p>
+                </div>
+              </div>
+              {(colorVariants.length > 0 || optionVariants.length > 0) && (
+                <span className="text-[11px] font-extrabold text-[#006B55] bg-[#E7F2EF] border border-[#BBDDD4] px-2.5 py-1 rounded-full">
+                  Stock total variantes :{' '}
+                  {optionVariants.reduce((s, o) => s + Math.max(0, Number(o.quantity) || 0), 0) +
+                    colorVariants
+                      .filter((c) => !optionVariants.some((o) => o.colorName === c.name.trim()))
+                      .reduce((s, c) => s + Math.max(0, Number(c.quantity) || 0), 0)}{' '}
+                  unités
+                </span>
+              )}
+            </div>
+
+            {/* 1. Color Variants */}
+            <div className="space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-[#102A2A]">Variantes de couleur</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setColorVariants((prev) => [
+                      ...prev,
+                      {
+                        id: `col-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        name: '',
+                        hex: '#111827',
+                        quantity: 10,
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#BBDDD4] bg-[#E7F2EF] px-3 py-1.5 text-[11px] font-bold text-[#006B55] hover:bg-[#d5eae4] transition cursor-pointer"
+                >
+                  <Plus size={13} />
+                  <span>Ajouter une couleur</span>
+                </button>
+              </div>
+
+              {/* Quick color presets */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[10px] text-[#71827D] mr-1">Couleurs rapides :</span>
+                {[
+                  ['Noir', '#111827'],
+                  ['Blanc', '#F9FAFB'],
+                  ['Bleu', '#2563EB'],
+                  ['Vert', '#006B55'],
+                  ['Rouge', '#DC2626'],
+                  ['Or', '#D97706'],
+                  ['Gris', '#6B7280'],
+                ].map(([presetName, presetHex]) => (
+                  <button
+                    key={presetName}
+                    type="button"
+                    onClick={() => {
+                      if (colorVariants.some((c) => c.name.toLowerCase() === presetName.toLowerCase())) return
+                      setColorVariants((prev) => [
+                        ...prev,
+                        {
+                          id: `col-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          name: presetName,
+                          hex: presetHex,
+                          quantity: 10,
+                        },
+                      ])
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#DCE8E3] bg-[#F7FAF9] px-2.5 py-1 text-[10px] font-semibold text-[#102A2A] hover:border-[#006B55] transition cursor-pointer"
+                  >
+                    <span
+                      className="size-2.5 rounded-full border border-black/15"
+                      style={{ backgroundColor: presetHex }}
+                    />
+                    <span>{presetName}</span>
+                  </button>
+                ))}
+              </div>
+
+              {colorVariants.length > 0 && (
+                <div className="space-y-2">
+                  {colorVariants.map((col, idx) => {
+                    const attributedOptions = optionVariants.filter(
+                      (o) => col.name.trim() && o.colorName === col.name.trim()
+                    )
+                    const hasAttributedOptions = attributedOptions.length > 0
+                    const computedColQty = hasAttributedOptions
+                      ? attributedOptions.reduce((s, o) => s + Math.max(0, Number(o.quantity) || 0), 0)
+                      : col.quantity
+
+                    return (
+                      <div
+                        key={col.id}
+                        className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-xl border border-[#DCE8E3] bg-[#FAFDFC] p-2.5"
+                      >
+                        <input
+                          type="color"
+                          value={col.hex}
+                          onChange={(e) =>
+                            setColorVariants((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, hex: e.target.value } : item))
+                            )
+                          }
+                          aria-label="Couleur hexadécimale"
+                          className="h-9 w-10 shrink-0 rounded-lg border border-[#DCE8E3] bg-white p-0.5 cursor-pointer"
+                        />
+                        <input
+                          type="text"
+                          value={col.name}
+                          onChange={(e) => {
+                            const oldName = col.name
+                            const newName = e.target.value
+                            setColorVariants((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, name: newName } : item))
+                            )
+                            if (oldName.trim()) {
+                              setOptionVariants((prev) =>
+                                prev.map((o) =>
+                                  o.colorName === oldName.trim() ? { ...o, colorName: newName.trim() } : o
+                                )
+                              )
+                            }
+                          }}
+                          placeholder="Nom couleur (ex: Noir)"
+                          className="flex-1 min-w-[130px] h-9 px-3 rounded-lg border border-[#DCE8E3] bg-white font-semibold text-[#102A2A] outline-none focus:border-[#006B55]"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-[#60716F]">Qté :</span>
+                          {hasAttributedOptions ? (
+                            <span
+                              title="Calculée automatiquement depuis les options attribuées à cette couleur"
+                              className="h-9 px-3 rounded-lg border border-[#BBDDD4] bg-[#E7F2EF] font-bold text-[#006B55] flex items-center"
+                            >
+                              {computedColQty} (auto)
+                            </span>
+                          ) : (
+                            <input
+                              type="number"
+                              min="0"
+                              value={col.quantity}
+                              onChange={(e) =>
+                                setColorVariants((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? { ...item, quantity: Math.max(0, Number(e.target.value) || 0) }
+                                      : item
+                                  )
+                                )
+                              }
+                              className="w-20 h-9 px-2.5 rounded-lg border border-[#DCE8E3] bg-white font-bold text-[#102A2A] outline-none focus:border-[#006B55]"
+                            />
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const removedName = col.name.trim()
+                            setColorVariants((prev) => prev.filter((_, i) => i !== idx))
+                            if (removedName) {
+                              setOptionVariants((prev) =>
+                                prev.map((o) => (o.colorName === removedName ? { ...o, colorName: '' } : o))
+                              )
+                            }
+                          }}
+                          aria-label="Supprimer la couleur"
+                          className="p-2 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Options / Variants (Attributed to Colors) */}
+            <div className="pt-4 border-t border-[#E8F0ED] space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-[#102A2A]">Options / Déclinaisons</span>
+                  <input
+                    type="text"
+                    value={optionGroupName}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setOptionGroupName(val)
+                      setOptionVariants((prev) => prev.map((o) => ({ ...o, groupName: val })))
+                    }}
+                    placeholder="Ex: Taille, Capacité"
+                    className="w-32 h-7 px-2.5 rounded-lg border border-[#DCE8E3] bg-[#F7FAF9] text-[11px] font-semibold text-[#102A2A] outline-none focus:border-[#006B55] focus:bg-white"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOptionVariants((prev) => [
+                      ...prev,
+                      {
+                        id: `opt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        groupName: optionGroupName || 'Option',
+                        value: '',
+                        colorName: colorVariants[0]?.name.trim() || '',
+                        quantity: 5,
+                        priceDelta: 0,
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#BBDDD4] bg-[#E7F2EF] px-3 py-1.5 text-[11px] font-bold text-[#006B55] hover:bg-[#d5eae4] transition cursor-pointer"
+                >
+                  <Plus size={13} />
+                  <span>Ajouter une option</span>
+                </button>
+              </div>
+
+              {optionVariants.length > 0 && (
+                <div className="space-y-2">
+                  {optionVariants.map((opt, idx) => (
+                    <div
+                      key={opt.id}
+                      className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-xl border border-[#DCE8E3] bg-[#FAFDFC] p-2.5"
+                    >
+                      <input
+                        type="text"
+                        value={opt.value}
+                        onChange={(e) =>
+                          setOptionVariants((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item))
+                          )
+                        }
+                        placeholder="Valeur (ex: 128 Go, M, 42)"
+                        className="sm:col-span-4 h-9 px-3 rounded-lg border border-[#DCE8E3] bg-white font-semibold text-[#102A2A] outline-none focus:border-[#006B55]"
+                      />
+                      <select
+                        value={opt.colorName || ''}
+                        onChange={(e) =>
+                          setOptionVariants((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, colorName: e.target.value } : item
+                            )
+                          )
+                        }
+                        className="sm:col-span-3 h-9 px-2.5 rounded-lg border border-[#DCE8E3] bg-white font-medium text-[#102A2A] outline-none focus:border-[#006B55]"
+                      >
+                        <option value="">
+                          {colorVariants.length > 0 ? 'Toutes les couleurs' : 'Sans couleur'}
+                        </option>
+                        {colorVariants
+                          .filter((c) => c.name.trim())
+                          .map((c) => (
+                            <option key={c.id} value={c.name.trim()}>
+                              Couleur : {c.name.trim()}
+                            </option>
+                          ))}
+                      </select>
+                      <div className="sm:col-span-2 flex items-center gap-1">
+                        <span className="text-[10px] font-bold text-[#60716F]">Qté</span>
+                        <input
+                          type="number"
+                          min="0"
+                          value={opt.quantity}
+                          onChange={(e) =>
+                            setOptionVariants((prev) =>
+                              prev.map((item, i) =>
+                                i === idx
+                                  ? { ...item, quantity: Math.max(0, Number(e.target.value) || 0) }
+                                  : item
+                              )
+                            )
+                          }
+                          className="w-full h-9 px-2.5 rounded-lg border border-[#DCE8E3] bg-white font-bold text-[#102A2A] outline-none focus:border-[#006B55]"
+                        />
+                      </div>
+                      <div className="sm:col-span-2 flex items-center gap-1">
+                        <span className="text-[10px] font-bold text-[#60716F]">+DA</span>
+                        <input
+                          type="number"
+                          value={opt.priceDelta ?? 0}
+                          onChange={(e) =>
+                            setOptionVariants((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, priceDelta: Number(e.target.value) || 0 } : item
+                              )
+                            )
+                          }
+                          title="Supplément prix en DA (optionnel)"
+                          className="w-full h-9 px-2 rounded-lg border border-[#DCE8E3] bg-white font-medium text-[#102A2A] outline-none focus:border-[#006B55]"
+                        />
+                      </div>
+                      <div className="sm:col-span-1 flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOptionVariants((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          aria-label="Supprimer l'option"
+                          className="p-2 rounded-lg text-red-600 hover:bg-red-50 transition cursor-pointer"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
@@ -1202,6 +1721,96 @@ export function SellerProductEditor({
                   Visible uniquement par vous dans l'onglet Finance & Rentabilité.
                 </p>
               </div>
+
+              {/* Compte à rebours d'offre */}
+              <div className="pt-3 border-t border-[#E8F0ED] space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="font-bold text-[#102A2A] flex items-center gap-1.5">
+                    <Clock size={13} className="text-[#006B55]" />
+                    <span>Compte à rebours d’offre</span>
+                  </label>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#F4FAF7] text-[#006B55] border border-[#CCE2DB]">
+                    {countdownMode === 'NONE'
+                      ? 'Désactivé'
+                      : countdownMode === 'DURATION'
+                      ? `${Math.max(1, Number(countdownHours) || 24)}h`
+                      : 'Toujours actif'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    ['NONE', 'Désactivé'],
+                    ['DURATION', 'Par durée'],
+                    ['ALWAYS', 'Toujours'],
+                  ] as const).map(([modeVal, labelText]) => (
+                    <button
+                      key={modeVal}
+                      type="button"
+                      onClick={() => setCountdownMode(modeVal)}
+                      className={`py-2 px-2 rounded-xl border text-[11px] font-bold transition cursor-pointer ${
+                        countdownMode === modeVal
+                          ? 'border-[#006B55] bg-[#E7F2EF] text-[#006B55]'
+                          : 'border-[#DCE8E3] bg-[#F7FAF9] text-[#60716F] hover:bg-white'
+                      }`}
+                    >
+                      {labelText}
+                    </button>
+                  ))}
+                </div>
+
+                {countdownMode === 'DURATION' && (
+                  <div className="space-y-2 rounded-xl border border-[#DCE8E3] bg-[#FAFDFC] p-2.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {['6', '12', '24', '48', '72'].map((h) => (
+                        <button
+                          key={h}
+                          type="button"
+                          onClick={() => setCountdownHours(h)}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                            countdownHours === h
+                              ? 'border-[#006B55] bg-[#006B55] text-white'
+                              : 'border-[#DCE8E3] bg-white text-[#4A5D58] hover:border-[#006B55]'
+                          }`}
+                        >
+                          {h}h
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min="1"
+                        max="720"
+                        value={countdownHours}
+                        onChange={(e) => setCountdownHours(e.target.value)}
+                        className="w-20 h-8 px-2.5 rounded-lg border border-[#DCE8E3] bg-white font-bold text-xs text-[#102A2A] outline-none focus:border-[#006B55]"
+                      />
+                      <span className="text-[11px] text-[#60716F]">heures à compter de l’enregistrement</span>
+                    </div>
+                  </div>
+                )}
+
+                {countdownMode !== 'NONE' && (
+                  <div>
+                    <input
+                      type="text"
+                      value={countdownLabel}
+                      onChange={(e) => setCountdownLabel(e.target.value)}
+                      placeholder="Offre promotionnelle limitée"
+                      className="w-full h-9 px-3 rounded-xl border border-[#DCE8E3] bg-[#F7FAF9] text-[11px] font-medium text-[#102A2A] outline-none focus:border-[#006B55] focus:bg-white"
+                    />
+                  </div>
+                )}
+
+                <p className="text-[10px] text-[#71827D]">
+                  {countdownMode === 'ALWAYS'
+                    ? 'Affiche le bandeau d’offre en continu (« Toujours actif ») sans date d’expiration sur la fiche produit.'
+                    : countdownMode === 'DURATION'
+                    ? 'Affiche un compte à rebours jusqu’à expiration de la durée choisie.'
+                    : 'Aucun compte à rebours ne sera affiché aux acheteurs.'}
+                </p>
+              </div>
             </div>
           </div>
 
@@ -1219,17 +1828,33 @@ export function SellerProductEditor({
             <div className="space-y-3.5 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-[#102A2A] mb-1">
-                    Quantité en stock <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={stock}
-                    onChange={(e) => setStock(e.target.value)}
-                    placeholder="Ex : 20"
-                    className="w-full h-10 px-3.5 rounded-xl border border-[#DCE8E3] bg-[#F7FAF9] font-bold text-sm text-[#102A2A] outline-none focus:border-[#006B55] focus:bg-white"
-                  />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block font-bold text-[#102A2A]">
+                      Quantité en stock <span className="text-red-500">*</span>
+                    </label>
+                    {(colorVariants.length > 0 || optionVariants.length > 0) && (
+                      <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#E7F2EF] text-[#006B55]">
+                        Auto
+                      </span>
+                    )}
+                  </div>
+                  {colorVariants.length > 0 || optionVariants.length > 0 ? (
+                    <div className="w-full h-10 px-3.5 rounded-xl border border-[#BBDDD4] bg-[#E7F2EF]/60 font-bold text-sm text-[#006B55] flex items-center">
+                      {optionVariants.reduce((s, o) => s + Math.max(0, Number(o.quantity) || 0), 0) +
+                        colorVariants
+                          .filter((c) => !optionVariants.some((o) => o.colorName === c.name.trim()))
+                          .reduce((s, c) => s + Math.max(0, Number(c.quantity) || 0), 0)}
+                    </div>
+                  ) : (
+                    <input
+                      type="number"
+                      min="0"
+                      value={stock}
+                      onChange={(e) => setStock(e.target.value)}
+                      placeholder="Ex : 20"
+                      className="w-full h-10 px-3.5 rounded-xl border border-[#DCE8E3] bg-[#F7FAF9] font-bold text-sm text-[#102A2A] outline-none focus:border-[#006B55] focus:bg-white"
+                    />
+                  )}
                 </div>
 
                 <div>

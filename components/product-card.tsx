@@ -21,6 +21,7 @@ export interface Product {
   specification?: string
   variant?: string
   description?: string
+  inStock?: boolean
 }
 
 export function ProductCard({
@@ -103,7 +104,7 @@ export function ProductCard({
 
   return (
     <article className={`group relative overflow-hidden rounded-2xl border border-[#E5EEEB] bg-white transition-all duration-300 hover:-translate-y-1 hover:border-[#B9D8D0] hover:shadow-[0_14px_35px_rgba(0,107,85,0.10)] ${compact ? 'min-w-[210px]' : ''}`}>
-      <div className="relative aspect-square overflow-hidden bg-[#F4F8F6] p-5 sm:p-7">
+      <div className="relative aspect-square overflow-hidden bg-[#F4F8F6] p-0">
         {product.discount && (
           <span className="absolute left-3 top-3 z-10 rounded-md bg-[#E53935] px-2 py-1 text-[10px] font-bold text-white">
             {product.discount}
@@ -113,12 +114,12 @@ export function ProductCard({
           type="button"
           aria-label={`Ajouter ${product.name} aux favoris`}
           onClick={handleToggleFavorite}
-          className={`absolute right-3 top-3 z-10 grid size-8 place-items-center rounded-full border bg-white transition-colors cursor-pointer ${liked ? 'border-[#F28C28] text-[#F28C28]' : 'border-[#E5EEEB] text-[#60716F] hover:text-[#F28C28]'}`}
+          className={`absolute right-3 top-3 z-10 grid size-8 place-items-center rounded-full border bg-white/95 transition-colors cursor-pointer ${liked ? 'border-[#F28C28] text-[#F28C28]' : 'border-[#E5EEEB] text-[#60716F] hover:text-[#F28C28]'}`}
         >
           <Heart size={15} fill={liked ? 'currentColor' : 'none'} />
         </button>
-        <Link href={href} aria-label={`Voir les détails de ${product.name}`}>
-          <img src={product.image} alt={product.name} className="size-full object-contain mix-blend-multiply transition-transform duration-500 group-hover:scale-105" />
+        <Link href={href} aria-label={`Voir les détails de ${product.name}`} className="block size-full">
+          <img src={product.image} alt={product.name} className="size-full object-cover transition-transform duration-500 group-hover:scale-105" />
         </Link>
       </div>
       <div className="p-4">
@@ -144,13 +145,35 @@ export function ProductCard({
           </div>
           <button
             type="button"
-            onClick={handleAddToCart}
-            aria-label={added ? `${product.name} ajouté au panier !` : `Ajouter ${product.name} au panier`}
-            title={added ? 'Ajouté au panier !' : 'Ajouter au panier'}
+            disabled={product.inStock === false}
+            onClick={(e) => {
+              if (product.inStock === false) {
+                e.preventDefault()
+                e.stopPropagation()
+                return
+              }
+              handleAddToCart(e)
+            }}
+            aria-label={
+              product.inStock === false
+                ? `${product.name} en rupture de stock`
+                : added
+                ? `${product.name} ajouté au panier !`
+                : `Ajouter ${product.name} au panier`
+            }
+            title={
+              product.inStock === false
+                ? 'Rupture de stock'
+                : added
+                ? 'Ajouté au panier !'
+                : 'Ajouter au panier'
+            }
             className={`grid size-8 shrink-0 place-items-center rounded-lg transition-all duration-200 ${
-              added
-                ? 'bg-[#E1F1ED] text-[#006B55] scale-105 shadow-xs'
-                : 'bg-[#006B55] text-white hover:bg-[#008F72] active:scale-95'
+              product.inStock === false
+                ? 'bg-gray-200 text-gray-400 cursor-not-allowed opacity-75'
+                : added
+                ? 'bg-[#E1F1ED] text-[#006B55] scale-105 shadow-xs cursor-pointer'
+                : 'bg-[#006B55] text-white hover:bg-[#008F72] active:scale-95 cursor-pointer'
             }`}
           >
             {added ? <Check size={16} /> : <ShoppingCart size={15} />}

@@ -152,6 +152,7 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
   const [sellerStatus, setSellerStatus] = useState<any | null>(null)
   const [sellerProfile, setSellerProfile] = useState<any | null>(null)
   const [subscription, setSubscription] = useState<SellerSubscriptionDetails | null>(null)
+  const [isShellLoading, setIsShellLoading] = useState(true)
 
   const refetchSubscription = useCallback(async () => {
     try {
@@ -179,6 +180,7 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
       if (subRes.status === 'fulfilled' && subRes.value) {
         setSubscription(subRes.value)
       }
+      setIsShellLoading(false)
     })
 
     const handleSubUpdate = () => {
@@ -255,15 +257,17 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
     window.addEventListener('dzora-seller-orders-updated', onOrdersUpdated)
     window.addEventListener('storage', onOrdersUpdated)
 
-    sellerProductsService.getProducts(storeDisplayName, storeSlug).then((prods) => {
-      setStoreProductsCount(prods.length)
-    }).catch(() => {})
+    if (!isShellLoading) {
+      sellerProductsService.getProducts(storeDisplayName, storeSlug).then((prods) => {
+        setStoreProductsCount(prods.length)
+      }).catch(() => {})
+    }
 
     return () => {
       window.removeEventListener('dzora-seller-orders-updated', onOrdersUpdated)
       window.removeEventListener('storage', onOrdersUpdated)
     }
-  }, [storeDisplayName, storeSlug])
+  }, [storeDisplayName, storeSlug, isShellLoading])
 
   const contextValue = useMemo<SellerContextType>(
     () => ({
@@ -354,15 +358,24 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
                 {userInitials}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="truncate font-display text-xs font-extrabold text-[#102A2A]">
-                  {storeDisplayName}
-                </p>
-                <div className="flex items-center gap-1.5">
-                  <span className="inline-block size-1.5 rounded-full bg-[#008F72]" />
-                  <span className="truncate text-[10px] font-semibold text-[#60716F]">
-                    {sellerTypeBadge}
-                  </span>
-                </div>
+                {isShellLoading ? (
+                  <div className="space-y-1.5 animate-pulse">
+                    <div className="h-3 w-24 rounded bg-[#DCE8E3]" />
+                    <div className="h-2.5 w-16 rounded bg-[#EAEFEF]" />
+                  </div>
+                ) : (
+                  <>
+                    <p className="truncate font-display text-xs font-extrabold text-[#102A2A]">
+                      {storeDisplayName}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <span className="inline-block size-1.5 rounded-full bg-[#008F72]" />
+                      <span className="truncate text-[10px] font-semibold text-[#60716F]">
+                        {sellerTypeBadge}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -497,19 +510,23 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
                 <Sparkles size={17} className="text-[#006B55]" />
                 <span>Abonnement</span>
               </div>
-              <span
-                className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
-                  isAbonnementActive
-                    ? 'bg-[#006B55] text-white'
-                    : isFreeTrial
-                    ? 'bg-[#E7F2EF] text-[#006B55] border border-[#BBDDD4]'
-                    : planId === 'BUSINESS'
-                    ? 'bg-purple-100 text-purple-800 border border-purple-200'
-                    : 'bg-[#006B55] text-white'
-                }`}
-              >
-                {planBadgeText}
-              </span>
+              {isShellLoading ? (
+                <span className="h-4 w-12 rounded-md bg-[#DCE8E3] animate-pulse" />
+              ) : (
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
+                    isAbonnementActive
+                      ? 'bg-[#006B55] text-white'
+                      : isFreeTrial
+                      ? 'bg-[#E7F2EF] text-[#006B55] border border-[#BBDDD4]'
+                      : planId === 'BUSINESS'
+                      ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                      : 'bg-[#006B55] text-white'
+                  }`}
+                >
+                  {planBadgeText}
+                </span>
+              )}
             </Link>
 
             {/* Paramètres */}
@@ -655,12 +672,21 @@ function SellerLayoutShellContent({ children }: { children: React.ReactNode }) {
                     {userInitials[0]}
                   </div>
                   <div className="hidden text-left min-[480px]:block">
-                    <p className="max-w-[150px] truncate text-xs font-bold text-[#102A2A]">
-                      {storeDisplayName}
-                    </p>
-                    <p className="text-[10px] font-medium text-[#60716F]">
-                      {sellerStatus?.isApproved ? 'Vendeur vérifié' : `Formule ${planDisplayName}`}
-                    </p>
+                    {isShellLoading ? (
+                      <div className="space-y-1 animate-pulse">
+                        <div className="h-3 w-24 rounded bg-[#DCE8E3]" />
+                        <div className="h-2.5 w-16 rounded bg-[#EAEFEF]" />
+                      </div>
+                    ) : (
+                      <>
+                        <p className="max-w-[150px] truncate text-xs font-bold text-[#102A2A]">
+                          {storeDisplayName}
+                        </p>
+                        <p className="text-[10px] font-medium text-[#60716F]">
+                          {sellerStatus?.isApproved ? 'Vendeur vérifié' : `Formule ${planDisplayName}`}
+                        </p>
+                      </>
+                    )}
                   </div>
                   <ChevronDown size={14} className="text-[#94A4A0]" />
                 </button>

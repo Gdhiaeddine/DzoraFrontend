@@ -169,12 +169,18 @@ export default function Page() {
                   Des milliers de produits. Des vendeurs de confiance. Une livraison partout en Algérie.
                 </p>
                 <div className="mt-7 flex flex-wrap gap-3">
-                  <button className="inline-flex items-center gap-2 rounded-xl bg-[#006B55] px-6 py-3.5 text-sm font-bold text-white shadow-[0_8px_20px_rgba(0,107,85,0.22)] transition hover:bg-[#008F72]">
+                  <Link
+                    href="/products"
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#006B55] px-6 py-3.5 text-sm font-bold text-white shadow-[0_8px_20px_rgba(0,107,85,0.22)] transition hover:bg-[#008F72]"
+                  >
                     Découvrir maintenant <ArrowRight size={17} />
-                  </button>
-                  <button className="rounded-xl border border-[#B7D6CE] bg-white/80 px-6 py-3.5 text-sm font-bold text-[#006B55] transition hover:bg-white shadow-sm">
+                  </Link>
+                  <Link
+                    href="/products?sort=best-sellers"
+                    className="rounded-xl border border-[#B7D6CE] bg-white/80 px-6 py-3.5 text-sm font-bold text-[#006B55] transition hover:bg-white shadow-sm"
+                  >
                     Voir les promotions
-                  </button>
+                  </Link>
                 </div>
                 <div className="mt-9 flex flex-wrap gap-x-6 gap-y-3 text-xs font-semibold text-[#43615C]">
                   <span className="flex items-center gap-2"><Truck size={16} className="text-[#008F72]" /> Livraison partout</span>
